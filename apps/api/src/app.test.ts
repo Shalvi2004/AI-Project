@@ -1,12 +1,204 @@
+import express from "express";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
-import { app } from "./app.js";
+import jwt from "jsonwebtoken";
+import {
+  authenticate,
+  DuplicateEmailError,
+  requireRole,
+  type AuthRepository,
+  type StoredUser,
+} from "./auth.js";
+import { createApp } from "./app.js";
+
+const jwtSecret = "contract-test-secret-at-least-32-characters";
+
+class MemoryAuthRepository implements AuthRepository {
+  private readonly users = new Map<string, StoredUser>();
+  private nextId = 1;
+
+  async findUserByEmail(email: string) {
+    return this.users.get(email);
+  }
+
+  async createUser(input: {
+    email: string;
+    password_hash: string;
+    name: string;
+  }) {
+    if (this.users.has(input.email)) {
+      throw new DuplicateEmailError();
+    }
+
+    const user: StoredUser = {
+      id: String(this.nextId++),
+      email: input.email,
+      password_hash: input.password_hash,
+      name: input.name,
+      role: "fan",
+      created_at: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    this.users.set(user.email, user);
+    return user;
+  }
+}
+
+const createTestApp = (repository = new MemoryAuthRepository()) =>
+  createApp({ authRepository: repository, jwtSecret });
 
 describe("GET /api/health", () => {
   it("returns the health contract", async () => {
-    const response = await request(app).get("/api/health");
+    const response = await request(createTestApp()).get("/api/health");
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: "ok" });
+  });
+});
+
+describe("POST /api/auth/signup and /login", () => {
+  it("creates a fan account and never accepts a caller-selected role", async () => {
+    const response = await request(createTestApp())
+      .post("/api/auth/signup")
+      .send({
+        email: "Fan@Example.com",
+        password: "correct-horse-battery",
+        name: "Match Fan",
+        role: "admin",
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.user).toMatchObject({
+      email: "fan@example.com",
+      name: "Match Fan",
+      role: "fan",
+    });
+    expect(response.body.user.password_hash).toBeUndefined();
+    expect(response.body.token).toEqual(expect.any(String));
+  });
+
+  it("rejects duplicate email addresses", async () => {
+    const app = createTestApp();
+    const user = {
+      email: "fan@example.com",
+      password: "correct-horse-battery",
+      name: "Match Fan",
+    };
+
+    await request(app).post("/api/auth/signup").send(user).expect(201);
+    const response = await request(app)
+      .post("/api/auth/signup")
+      .send(user)
+      .expect(409);
+
+    expect(response.body).toEqual({ error: "Email already registered" });
+  });
+
+  it("rejects invalid signup and login input", async () => {
+    const app = createTestApp();
+
+    await request(app)
+      .post("/api/auth/signup")
+      .send({ email: "not-an-email", password: "short", name: "" })
+      .expect(400);
+    await request(app)
+      .post("/api/auth/login")
+      .send({ email: "not-an-email", password: "" })
+      .expect(400);
+  });
+
+  it("rejects an incorrect password", async () => {
+    const app = createTestApp();
+    await request(app)
+      .post("/api/auth/signup")
+      .send({
+        email: "fan@example.com",
+        password: "correct-horse-battery",
+        name: "Match Fan",
+      })
+      .expect(201);
+
+    const response = await request(app)
+      .post("/api/auth/login")
+      .send({ email: "fan@example.com", password: "incorrect-password" })
+      .expect(401);
+
+    expect(response.body).toEqual({ error: "Invalid email or password" });
+  });
+
+  it("logs in with the stored password and returns a bearer token", async () => {
+    const app = createTestApp();
+    await request(app)
+      .post("/api/auth/signup")
+      .send({
+        email: "fan@example.com",
+        password: "correct-horse-battery",
+        name: "Match Fan",
+      })
+      .expect(201);
+
+    const response = await request(app)
+      .post("/api/auth/login")
+      .send({ email: "fan@example.com", password: "correct-horse-battery" })
+      .expect(200);
+
+    expect(response.body.user).toMatchObject({
+      email: "fan@example.com",
+      role: "fan",
+    });
+    expect(response.body.token).toEqual(expect.any(String));
+  });
+});
+
+const createAdminTestApp = () => {
+  const app = express();
+  app.use(
+    "/api/admin",
+    authenticate(jwtSecret),
+    requireRole("admin"),
+    (_request, response) => response.json({ status: "ok" }),
+  );
+  return app;
+};
+
+describe("authentication and admin authorization middleware", () => {
+  it("rejects missing and invalid bearer tokens", async () => {
+    const app = createAdminTestApp();
+
+    await request(app)
+      .get("/api/admin/probe")
+      .expect(401)
+      .expect({ error: "Authentication required" });
+    await request(app)
+      .get("/api/admin/probe")
+      .set("Authorization", "Bearer invalid-token")
+      .expect(401)
+      .expect({ error: "Invalid or expired token" });
+  });
+
+  it("blocks a fan from admin routes while allowing admins", async () => {
+    const fanToken = (
+      await request(createTestApp()).post("/api/auth/signup").send({
+        email: "fan@example.com",
+        password: "correct-horse-battery",
+        name: "Match Fan",
+      })
+    ).body.token;
+    const app = createAdminTestApp();
+    await request(app)
+      .get("/api/admin/probe")
+      .set("Authorization", `Bearer ${fanToken}`)
+      .expect(403)
+      .expect({ error: "Forbidden" });
+
+    const adminToken = jwt.sign(
+      { email: "admin@example.com", role: "admin" },
+      jwtSecret,
+      { subject: "admin-id", issuer: "krikbuzz-live" },
+    );
+    await request(app)
+      .get("/api/admin/probe")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200)
+      .expect({ status: "ok" });
   });
 });

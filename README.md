@@ -38,6 +38,20 @@ Web app: `http://localhost:5173`
 - `npm test` — run API tests
 - `npm run lint` — lint the repository
 - `npm run loadtest` — make concurrent requests to the health endpoint
+- `npm run migrate:up --workspace @krikbuzz/api` — apply PostgreSQL migrations
+- `npm run migrate:down --workspace @krikbuzz/api` — roll back the latest migration
+- `npm run seed:admin --workspace @krikbuzz/api` — seed or update the admin from environment variables (build first)
+
+The API's production start script applies migrations and seeds the admin before
+listening. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` to enable the seed; the
+password must be at least 12 characters. Public signup always creates a `fan`
+account, regardless of any extra `role` field in the request.
+
+Authentication uses `POST /api/auth/signup` with
+`{ "email": "...", "password": "...", "name": "..." }` and
+`POST /api/auth/login` with `{ "email": "...", "password": "..." }`. Both
+return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
+`JWT_SECRET` must be at least 32 characters.
 
 ## Project layout
 
