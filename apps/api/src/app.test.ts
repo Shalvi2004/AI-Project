@@ -44,7 +44,18 @@ class MemoryAuthRepository implements AuthRepository {
 }
 
 const createTestApp = (repository = new MemoryAuthRepository()) =>
-  createApp({ authRepository: repository, jwtSecret });
+  createApp({
+    authRepository: repository,
+    matchRepository: {
+      listMatches: async () => [],
+      getMatchById: async () => undefined,
+      getBalls: async () => [],
+      appendBall: async () => {
+        throw new Error("Ball insertion is not configured in this test");
+      },
+    },
+    jwtSecret,
+  });
 
 describe("GET /api/health", () => {
   it("returns the health contract", async () => {

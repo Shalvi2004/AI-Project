@@ -53,6 +53,15 @@ Authentication uses `POST /api/auth/signup` with
 return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
 `JWT_SECRET` must be at least 32 characters.
 
+## Match scorecards
+
+- `GET /api/matches` returns `{ "matches": [...] }`.
+- `GET /api/matches/:id/balls?since=<seq>` returns balls with `seq` greater
+  than `since` in ascending order; `since` defaults to `0`.
+- `GET /api/matches/:id/scorecard` derives innings totals, batting and bowling
+  figures, extras, and fall of wickets from stored balls. Overs count legal
+  deliveries only, and a zero-ball run rate is `0`.
+
 ## Project layout
 
 - `apps/api` — Express API and API tests

@@ -1,8 +1,11 @@
 import express from "express";
 import { createAuthRouter, type AuthRepository } from "./auth.js";
+import { createMatchesRouter } from "./matches.js";
+import type { MatchRepository } from "./match-repository.js";
 
 export const createApp = (options: {
   authRepository: AuthRepository;
+  matchRepository: MatchRepository;
   jwtSecret: string;
 }) => {
   const app = express();
@@ -17,6 +20,8 @@ export const createApp = (options: {
     "/api/auth",
     createAuthRouter(options.authRepository, options.jwtSecret),
   );
+
+  app.use("/api/matches", createMatchesRouter(options.matchRepository));
 
   app.use(
     (
