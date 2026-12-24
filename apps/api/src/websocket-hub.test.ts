@@ -1,0 +1,230 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { WebSocketHub } from "./websocket-hub.js";
+import type {
+  MatchRecord,
+  MatchRepository,
+  NewBall,
+} from "./match-repository.js";
+import type { ScorecardBall } from "./scorecard-service.js";
+
+const match: MatchRecord = {
+  id: "demo",
+  home_team: "A",
+  away_team: "B",
+  format: "T20",
+  status: "live",
+  created_at: new Date("2026-01-01T00:00:00Z"),
+  updated_at: new Date("2026-01-01T00:00:00Z"),
+};
+
+const makeBall = (seq: number): ScorecardBall => ({
+  seq,
+  innings: 1,
+  over: Math.floor((seq - 1) / 6),
+  ball_in_over: ((seq - 1) % 6) + 1,
+  batter: "Batter",
+  bowler: "Bowler",
+  runs_bat: 1,
+  extra_type: null,
+  extra_runs: 0,
+  is_legal: true,
+  wicket_type: null,
+  player_out: null,
+});
+
+const makeNewBall = (): NewBall => ({
+  innings: 1,
+  over: 0,
+  ball_in_over: 1,
+  batter: "Batter",
+  bowler: "Bowler",
+  runs_bat: 1,
+  extra_type: null,
+  extra_runs: 0,
+  wicket_type: null,
+  player_out: null,
+  commentary: null,
+});
+
+class MemoryMatchRepository implements MatchRepository {
+  readonly balls: ScorecardBall[] = [];
+  beforeRead: (() => Promise<void>) | undefined;
+  readStarted: (() => void) | undefined;
+
+  async listMatches() {
+    return [match];
+  }
+
+  async getMatchById(id: string) {
+    return id === match.id ? match : undefined;
+  }
+
+  async getBalls(_matchId: string, since: number) {
+    const snapshot = this.balls.filter((ball) => ball.seq > since);
+    this.readStarted?.();
+    await this.beforeRead?.();
+    return snapshot;
+  }
+
+  async getCurrentCycleBalls() {
+    return this.balls;
+  }
+
+  async appendBall(_matchId: string, ball: NewBall) {
+    const stored = { ...makeBall(this.balls.length + 1), ...ball };
+    this.balls.push(stored);
+    return stored;
+  }
+}
+
+class MemoryRedisSubscriber {
+  private listener:
+    ((pattern: string, channel: string, message: string) => void) | undefined;
+
+  async psubscribe() {}
+  async punsubscribe() {}
+
+  on(
+    _event: "pmessage",
+    listener: (pattern: string, channel: string, message: string) => void,
+  ) {
+    this.listener = listener;
+  }
+
+  publish(seq: number) {
+    this.listener?.(
+      "match:*",
+      "match:demo",
+      JSON.stringify({ type: "ball", ...makeBall(seq) }),
+    );
+  }
+}
+
+const startHub = async (
+  repository: MemoryMatchRepository,
+  subscriber = new MemoryRedisSubscriber(),
+) => {
+  const server = createServer();
+  const hub = new WebSocketHub(repository, subscriber, 60000);
+  await hub.start(server);
+  server.listen(0);
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected an ephemeral TCP server address");
+  }
+  const url = `ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`;
+  return { hub, server, subscriber, url };
+};
+
+const connect = async (url: string) => {
+  const socket = new WebSocket(url);
+  const messages: Array<{ type: string; seq: number }> = [];
+  socket.on("message", (data) => {
+    messages.push(JSON.parse(data.toString()));
+  });
+  await once(socket, "open");
+  return { socket, messages };
+};
+
+const waitFor = async (condition: () => boolean) => {
+  const end = Date.now() + 3000;
+  while (!condition()) {
+    if (Date.now() > end)
+      throw new Error("Timed out waiting for WebSocket data");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
+
+const closeFixture = async (
+  hub: WebSocketHub,
+  server: ReturnType<typeof createServer>,
+  sockets: WebSocket[],
+) => {
+  for (const socket of sockets) socket.terminate();
+  await hub.close();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+};
+
+describe("WebSocketHub integration", () => {
+  it("delivers every published ball to 50 concurrent local clients", async () => {
+    const repository = new MemoryMatchRepository();
+    const fixture = await startHub(repository);
+    const clients = await Promise.all(
+      Array.from({ length: 50 }, () => connect(fixture.url)),
+    );
+
+    for (let seq = 1; seq <= 4; seq += 1) {
+      await repository.appendBall("demo", makeNewBall());
+    }
+    for (let seq = 4; seq >= 1; seq -= 1) fixture.subscriber.publish(seq);
+
+    await Promise.all(
+      clients.map((client) => waitFor(() => client.messages.length === 4)),
+    );
+    for (const client of clients) {
+      expect(client.messages.map((message) => message.seq)).toEqual([
+        1, 2, 3, 4,
+      ]);
+    }
+
+    await closeFixture(
+      fixture.hub,
+      fixture.server,
+      clients.map((client) => client.socket),
+    );
+  });
+
+  it("reconnects from since and replays exactly the missed balls", async () => {
+    const repository = new MemoryMatchRepository();
+    await repository.appendBall("demo", makeNewBall());
+    await repository.appendBall("demo", makeNewBall());
+    await repository.appendBall("demo", makeNewBall());
+    const fixture = await startHub(repository);
+    const first = await connect(fixture.url.replace("since=0", "since=1"));
+    await waitFor(() => first.messages.length === 2);
+    expect(first.messages.map((message) => message.seq)).toEqual([2, 3]);
+    const firstClosed = once(first.socket, "close");
+    first.socket.close();
+    await firstClosed;
+
+    await repository.appendBall("demo", makeNewBall());
+    await repository.appendBall("demo", makeNewBall());
+    const resumed = await connect(fixture.url.replace("since=0", "since=3"));
+    await waitFor(() => resumed.messages.length === 2);
+    expect(resumed.messages.map((message) => message.seq)).toEqual([4, 5]);
+
+    await closeFixture(fixture.hub, fixture.server, [resumed.socket]);
+  });
+
+  it("buffers a publish during DB replay and sends it once", async () => {
+    const repository = new MemoryMatchRepository();
+    let releaseRead!: () => void;
+    let markReadStarted!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const readStarted = new Promise<void>((resolve) => {
+      markReadStarted = resolve;
+    });
+    repository.beforeRead = () => readGate;
+    repository.readStarted = markReadStarted;
+    const fixture = await startHub(repository);
+    const client = await connect(fixture.url);
+
+    await readStarted;
+    await repository.appendBall("demo", makeNewBall());
+    fixture.subscriber.publish(1);
+    releaseRead();
+    await waitFor(() => client.messages.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(client.messages.map((message) => message.seq)).toEqual([1]);
+
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
+  });
+});

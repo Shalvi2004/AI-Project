@@ -1,0 +1,299 @@
+import {
+  ScorecardService,
+  type ScorecardBall,
+  type ScorecardInnings,
+} from "./scorecard-service.js";
+import type {
+  MatchRepository,
+  NewBall,
+  SimulationState,
+  SimulationStateRepository,
+} from "./match-repository.js";
+
+export interface BallPublisher {
+  publish(channel: string, message: string): Promise<unknown>;
+}
+
+const batters = [
+  "Aarav Patel",
+  "Ishan Mehta",
+  "Kabir Shah",
+  "Rohan Desai",
+  "Dev Malhotra",
+  "Neel Rao",
+  "Arjun Nair",
+  "Vivaan Kulkarni",
+  "Reyansh Joshi",
+  "Aditya Bose",
+  "Kian Menon",
+];
+const bowlers = [
+  "Samir Khan",
+  "Ethan D'Souza",
+  "Nikhil Verma",
+  "Zayn Kapoor",
+  "Milan Thomas",
+];
+const scorecards = new ScorecardService();
+
+export const DEFAULT_SIMULATION_INTERVAL_MS = 3000;
+export const MIN_SIMULATION_INTERVAL_MS = 250;
+export const MAX_SIMULATION_INTERVAL_MS = 60000;
+
+const getNextDelivery = (random: () => number) => {
+  const roll = random();
+  if (roll < 0.31) return { runs_bat: 0, extra_type: null, extra_runs: 0 };
+  if (roll < 0.64) return { runs_bat: 1, extra_type: null, extra_runs: 0 };
+  if (roll < 0.72) return { runs_bat: 2, extra_type: null, extra_runs: 0 };
+  if (roll < 0.73) return { runs_bat: 3, extra_type: null, extra_runs: 0 };
+  if (roll < 0.88) return { runs_bat: 4, extra_type: null, extra_runs: 0 };
+  if (roll < 0.94) return { runs_bat: 6, extra_type: null, extra_runs: 0 };
+  if (roll < 0.99) {
+    return {
+      runs_bat: 0,
+      extra_type: null,
+      extra_runs: 0,
+      wicket_type: random() < 0.15 ? "run_out" : "caught",
+    };
+  }
+  if (roll < 0.996) return { runs_bat: 0, extra_type: "wide", extra_runs: 1 };
+  if (roll < 0.998)
+    return { runs_bat: 0, extra_type: "no_ball", extra_runs: 1 };
+  if (roll < 0.999) return { runs_bat: 0, extra_type: "bye", extra_runs: 1 };
+  return { runs_bat: 0, extra_type: "leg_bye", extra_runs: 1 };
+};
+
+const swapStrike = (state: { striker: string; nonStriker: string }) => {
+  [state.striker, state.nonStriker] = [state.nonStriker, state.striker];
+};
+
+const getBattingState = (inningsBalls: ScorecardBall[]) => {
+  const batting = { striker: batters[0], nonStriker: batters[1], next: 2 };
+  for (const ball of inningsBalls) {
+    if (ball.batter === batting.nonStriker) swapStrike(batting);
+    else if (ball.batter !== batting.striker) batting.striker = ball.batter;
+
+    if (ball.wicket_type && ball.player_out) {
+      if (ball.player_out === batting.striker) {
+        batting.striker = batters[batting.next] ?? `Batter ${batting.next + 1}`;
+      } else if (ball.player_out === batting.nonStriker) {
+        batting.nonStriker =
+          batters[batting.next] ?? `Batter ${batting.next + 1}`;
+      }
+      batting.next += 1;
+    }
+
+    if ((ball.runs_bat + ball.extra_runs) % 2 === 1) swapStrike(batting);
+    if (ball.is_legal && ball.ball_in_over === 6) swapStrike(batting);
+  }
+
+  return batting;
+};
+
+export class BallSimulator {
+  private timeout: ReturnType<typeof setTimeout> | undefined;
+  private state: SimulationState | undefined;
+  private releaseLeaderLock: (() => Promise<void>) | undefined;
+  private ticking = false;
+  private closed = false;
+
+  constructor(
+    private readonly repository: MatchRepository & SimulationStateRepository,
+    private readonly publisher: BallPublisher,
+    private readonly matchId = "demo",
+    private readonly initialIntervalMs = DEFAULT_SIMULATION_INTERVAL_MS,
+    private readonly random: () => number = Math.random,
+  ) {
+    if (
+      !Number.isInteger(initialIntervalMs) ||
+      initialIntervalMs < MIN_SIMULATION_INTERVAL_MS ||
+      initialIntervalMs > MAX_SIMULATION_INTERVAL_MS
+    ) {
+      throw new Error(
+        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms`,
+      );
+    }
+  }
+
+  async initialize(): Promise<void> {
+    this.state = await this.repository.ensureSimulationState(
+      this.matchId,
+      this.initialIntervalMs,
+    );
+    this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
+      this.matchId,
+    );
+    this.schedule();
+  }
+
+  async getState(): Promise<SimulationState> {
+    const state = await this.repository.getSimulationState(this.matchId);
+    if (!state) throw new Error(`Simulation state missing for ${this.matchId}`);
+    this.state = state;
+    return state;
+  }
+
+  async start(): Promise<SimulationState> {
+    const state = await this.getState();
+    this.state = { ...state, is_running: true };
+    await this.repository.updateSimulationState(this.state);
+    if (this.releaseLeaderLock) this.schedule();
+    return this.state;
+  }
+
+  async stop(): Promise<SimulationState> {
+    const state = await this.getState();
+    this.state = { ...state, is_running: false };
+    await this.repository.updateSimulationState(this.state);
+    this.schedule();
+    return this.state;
+  }
+
+  async setSpeed(intervalMs: number): Promise<SimulationState> {
+    if (
+      !Number.isInteger(intervalMs) ||
+      intervalMs < MIN_SIMULATION_INTERVAL_MS ||
+      intervalMs > MAX_SIMULATION_INTERVAL_MS
+    ) {
+      throw new Error(
+        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms`,
+      );
+    }
+    const state = await this.getState();
+    this.state = { ...state, interval_ms: intervalMs };
+    await this.repository.updateSimulationState(this.state);
+    if (this.releaseLeaderLock) this.schedule();
+    return this.state;
+  }
+
+  async tickNow(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      if (!this.releaseLeaderLock) {
+        this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
+          this.matchId,
+        );
+      }
+      if (!this.releaseLeaderLock) return;
+      const state = await this.repository.getSimulationState(this.matchId);
+      if (!state?.is_running) return;
+      this.state = state;
+
+      const cycleBalls = await this.repository.getBalls(
+        this.matchId,
+        state.cycle_start_seq - 1,
+      );
+      let currentBalls = cycleBalls.filter(
+        (ball) => ball.seq >= state.cycle_start_seq,
+      );
+      let innings = Math.max(1, ...currentBalls.map((ball) => ball.innings));
+      const inningsBalls = currentBalls.filter(
+        (ball) => ball.innings === innings,
+      );
+      let card: ScorecardInnings | undefined = scorecards.build(
+        { id: this.matchId, format: "T20" },
+        inningsBalls,
+      ).innings[0];
+      const firstInnings = scorecards.build(
+        { id: this.matchId, format: "T20" },
+        currentBalls.filter((ball) => ball.innings === 1),
+      ).innings[0];
+      const chaseComplete =
+        innings === 2 &&
+        firstInnings !== undefined &&
+        card !== undefined &&
+        card.runs > firstInnings.runs;
+
+      if (card?.innings_over || chaseComplete) {
+        if (innings !== 1) {
+          const lastSeq = Math.max(
+            state.cycle_start_seq - 1,
+            ...currentBalls.map((ball) => ball.seq),
+          );
+          this.state = { ...state, cycle_start_seq: lastSeq + 1 };
+          await this.repository.updateSimulationState(this.state);
+          currentBalls = [];
+          innings = 1;
+          card = undefined;
+        }
+      }
+
+      const nextInnings = card?.innings_over ? 2 : innings;
+      const nextInningsBalls = currentBalls.filter(
+        (ball) => ball.innings === nextInnings,
+      );
+      const nextCard = scorecards.build(
+        { id: this.matchId, format: "T20" },
+        nextInningsBalls,
+      ).innings[0];
+      if (nextCard?.innings_over) return;
+      const legalBalls = nextCard?.legal_balls ?? 0;
+      const delivery = getNextDelivery(this.random);
+      const batting = getBattingState(nextInningsBalls);
+      const wicketType =
+        "wicket_type" in delivery ? delivery.wicket_type : null;
+      const ball: NewBall = {
+        innings: nextInnings,
+        over: Math.floor(legalBalls / 6),
+        ball_in_over: (legalBalls % 6) + 1,
+        batter: batting.striker,
+        bowler: bowlers[Math.floor(legalBalls / 6) % bowlers.length],
+        runs_bat: delivery.runs_bat,
+        extra_type: delivery.extra_type,
+        extra_runs: delivery.extra_runs,
+        wicket_type: wicketType ?? null,
+        player_out: wicketType ? batting.striker : null,
+        commentary: null,
+      };
+
+      const storedBall = await this.repository.appendBall(this.matchId, ball);
+      await this.publisher.publish(
+        `match:${this.matchId}`,
+        JSON.stringify({ type: "ball", ...storedBall }),
+      );
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.clearTimer();
+    await this.releaseLeaderLock?.();
+    this.releaseLeaderLock = undefined;
+  }
+
+  private clearTimer(): void {
+    if (this.timeout) clearTimeout(this.timeout);
+    this.timeout = undefined;
+  }
+
+  private schedule(): void {
+    this.clearTimer();
+    if (this.closed) return;
+    const delay = this.releaseLeaderLock
+      ? (this.state?.interval_ms ?? this.initialIntervalMs)
+      : DEFAULT_SIMULATION_INTERVAL_MS;
+    this.timeout = setTimeout(() => {
+      void this.monitor()
+        .catch((error: unknown) => {
+          console.error("Demo match simulation monitor failed", error);
+        })
+        .finally(() => this.schedule());
+    }, delay);
+    this.timeout.unref();
+  }
+
+  private async monitor(): Promise<void> {
+    if (!this.releaseLeaderLock) {
+      this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
+        this.matchId,
+      );
+    }
+    this.state = await this.repository.getSimulationState(this.matchId);
+    if (this.releaseLeaderLock && this.state?.is_running) {
+      await this.tickNow();
+    }
+  }
+}

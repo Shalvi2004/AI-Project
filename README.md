@@ -53,6 +53,23 @@ Authentication uses `POST /api/auth/signup` with
 return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
 `JWT_SECRET` must be at least 32 characters.
 
+## Live demo match and WebSockets
+
+The `demo` T20 match is seeded by the API migration. Its ball simulator starts
+automatically, persists its running state and speed in PostgreSQL, and resumes
+from stored deliveries after an API restart. Set `SIMULATION_INTERVAL_MS`
+(250–60000, default `3000`) to configure the initial tick speed. An admin can
+control the demo with `POST /api/matches/demo/simulate` and a bearer token:
+
+- `{ "action": "start" }`
+- `{ "action": "stop" }`
+- `{ "action": "speed", "intervalMs": 1500 }`
+
+Connect to `/ws?matchId=demo&since=<seq>` to receive ball events. The server
+replays stored balls after `since` in order, then streams Redis-published live
+balls. API instances subscribe to match channels and fan events out to their
+local WebSocket clients.
+
 ## Match scorecards
 
 - `GET /api/matches` returns `{ "matches": [...] }`.
@@ -60,7 +77,9 @@ return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
   than `since` in ascending order; `since` defaults to `0`.
 - `GET /api/matches/:id/scorecard` derives innings totals, batting and bowling
   figures, extras, and fall of wickets from stored balls. Overs count legal
-  deliveries only, and a zero-ball run rate is `0`.
+  deliveries only, and a zero-ball run rate is `0`. It displays the current
+  simulated match cycle; the balls endpoint and WebSocket sequence retain the
+  complete per-match history across cycles.
 
 ## Project layout
 

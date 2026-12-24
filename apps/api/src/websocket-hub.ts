@@ -1,0 +1,244 @@
+import type { IncomingMessage, Server } from "node:http";
+import { WebSocket, WebSocketServer } from "ws";
+import type { MatchRepository } from "./match-repository.js";
+import type { ScorecardBall } from "./scorecard-service.js";
+
+interface RedisSubscriber {
+  psubscribe(pattern: string): Promise<unknown>;
+  punsubscribe?(pattern: string): Promise<unknown>;
+  on(
+    event: "pmessage",
+    listener: (pattern: string, channel: string, message: string) => void,
+  ): unknown;
+}
+
+interface BallMessage extends ScorecardBall {
+  type: "ball";
+}
+
+interface LocalClient {
+  socket: WebSocket;
+  replaying: boolean;
+  lastSeq: number;
+  buffered: Map<number, BallMessage>;
+  pending: Map<number, BallMessage>;
+  alive: boolean;
+}
+
+const parseBallMessage = (message: string): BallMessage | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(message);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "ball" &&
+      "seq" in parsed &&
+      typeof parsed.seq === "number" &&
+      Number.isSafeInteger(parsed.seq) &&
+      parsed.seq > 0
+    ) {
+      return parsed as BallMessage;
+    }
+  } catch (error) {
+    console.error("Ignoring invalid Redis ball message", error);
+  }
+  return undefined;
+};
+
+const validateConnectionQuery = (request: IncomingMessage) => {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  const matchId = url.searchParams.get("matchId");
+  const rawSince = url.searchParams.get("since") ?? "0";
+  if (
+    url.pathname !== "/ws" ||
+    !matchId ||
+    matchId.length > 100 ||
+    !/^\d+$/.test(rawSince)
+  ) {
+    return undefined;
+  }
+  const since = Number(rawSince);
+  if (!Number.isSafeInteger(since)) return undefined;
+  return { matchId, since };
+};
+
+export class WebSocketHub {
+  private readonly server = new WebSocketServer({ noServer: true });
+  private readonly clients = new Map<string, Set<LocalClient>>();
+  private readonly connectionQueries = new WeakMap<
+    WebSocket,
+    { matchId: string; since: number }
+  >();
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private started = false;
+
+  constructor(
+    private readonly repository: MatchRepository,
+    private readonly subscriber: RedisSubscriber,
+    private readonly heartbeatMs = 30000,
+  ) {
+    this.server.on("connection", (socket) => {
+      const query = this.connectionQueries.get(socket);
+      if (!query) {
+        socket.close(1008, "Invalid connection");
+        return;
+      }
+      const { matchId, since } = query;
+      const client: LocalClient = {
+        socket,
+        replaying: true,
+        lastSeq: since,
+        buffered: new Map(),
+        pending: new Map(),
+        alive: true,
+      };
+      let matchClients = this.clients.get(matchId);
+      if (!matchClients) {
+        matchClients = new Set();
+        this.clients.set(matchId, matchClients);
+      }
+      matchClients.add(client);
+
+      socket.on("pong", () => {
+        client.alive = true;
+      });
+      socket.on("close", () => this.removeClient(matchId, client));
+      socket.on("error", (error) => {
+        console.error("WebSocket client error", error);
+        this.removeClient(matchId, client);
+      });
+      void this.replay(matchId, client);
+    });
+  }
+
+  async start(httpServer: Server): Promise<void> {
+    if (this.started) return;
+    this.subscriber.on("pmessage", (_pattern, channel, message) => {
+      const matchId = channel.slice("match:".length);
+      const ball = parseBallMessage(message);
+      if (matchId && ball) this.broadcast(matchId, ball);
+    });
+    await this.subscriber.psubscribe("match:*");
+    httpServer.on("upgrade", (request, socket, head) => {
+      const query = validateConnectionQuery(request);
+      if (!query) {
+        socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      this.server.handleUpgrade(request, socket, head, (webSocket) => {
+        this.connectionQueries.set(webSocket, query);
+        this.server.emit("connection", webSocket, request);
+      });
+    });
+    this.heartbeat = setInterval(() => this.pingClients(), this.heartbeatMs);
+    this.heartbeat.unref();
+    this.started = true;
+  }
+
+  async close(): Promise<void> {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
+    for (const clients of this.clients.values()) {
+      for (const client of clients) client.socket.terminate();
+    }
+    this.clients.clear();
+    if (this.started) await this.subscriber.punsubscribe?.("match:*");
+    this.started = false;
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+
+  private async replay(matchId: string, client: LocalClient): Promise<void> {
+    try {
+      const match = await this.repository.getMatchById(matchId);
+      if (!match) {
+        client.socket.close(1008, "Unknown match");
+        return;
+      }
+      const balls = await this.repository.getBalls(matchId, client.lastSeq);
+      for (const ball of balls.sort((left, right) => left.seq - right.seq)) {
+        this.sendBall(client, { type: "ball", ...ball });
+      }
+
+      const buffered = [...client.buffered.values()].sort(
+        (left, right) => left.seq - right.seq,
+      );
+      client.buffered.clear();
+      client.replaying = false;
+      for (const ball of buffered) {
+        if (ball.seq > client.lastSeq) client.pending.set(ball.seq, ball);
+      }
+      this.drainLive(client);
+    } catch (error) {
+      console.error(`WebSocket replay failed for match ${matchId}`, error);
+      client.socket.close(1011, "Replay failed");
+    }
+  }
+
+  private broadcast(matchId: string, ball: BallMessage): void {
+    const clients = this.clients.get(matchId);
+    if (!clients) return;
+    for (const client of clients) {
+      if (ball.seq <= client.lastSeq) continue;
+      if (client.replaying) {
+        client.buffered.set(ball.seq, ball);
+      } else {
+        client.pending.set(ball.seq, ball);
+        this.drainLive(client);
+      }
+    }
+  }
+
+  private drainLive(client: LocalClient): void {
+    if (client.replaying || client.socket.readyState !== WebSocket.OPEN) return;
+    while (true) {
+      const next = client.pending.get(client.lastSeq + 1);
+      if (!next) return;
+      client.pending.delete(next.seq);
+      this.sendBall(client, next);
+    }
+  }
+
+  private sendBall(client: LocalClient, ball: BallMessage): void {
+    if (
+      ball.seq <= client.lastSeq ||
+      client.socket.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    client.socket.send(JSON.stringify(ball), (error?: Error) => {
+      if (error) {
+        console.error("Failed to send ball to WebSocket client", error);
+        client.socket.terminate();
+      }
+    });
+    client.lastSeq = ball.seq;
+  }
+
+  private pingClients(): void {
+    for (const [matchId, clients] of this.clients) {
+      for (const client of clients) {
+        if (!client.alive) {
+          client.socket.terminate();
+          this.removeClient(matchId, client);
+          continue;
+        }
+        client.alive = false;
+        client.socket.ping((error?: Error) => {
+          if (error) {
+            console.error("WebSocket heartbeat failed", error);
+            client.socket.terminate();
+          }
+        });
+      }
+    }
+  }
+
+  private removeClient(matchId: string, client: LocalClient): void {
+    const matchClients = this.clients.get(matchId);
+    if (!matchClients) return;
+    matchClients.delete(client);
+    if (matchClients.size === 0) this.clients.delete(matchId);
+  }
+}

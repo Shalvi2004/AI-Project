@@ -1,5 +1,6 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import jwt from "jsonwebtoken";
 import { createApp } from "./app.js";
 import type { MatchRecord, MatchRepository } from "./match-repository.js";
 import type { ScorecardBall } from "./scorecard-service.js";
@@ -57,11 +58,16 @@ class MemoryMatchRepository implements MatchRepository {
     return balls.filter((ball) => ball.seq > since);
   }
 
+  async getCurrentCycleBalls() {
+    return balls;
+  }
+
   async appendBall() {
     throw new Error("Not implemented in this test");
   }
 }
 
+const jwtSecret = "contract-test-secret-at-least-32-characters";
 const app = () =>
   createApp({
     authRepository: {
@@ -71,7 +77,12 @@ const app = () =>
       },
     },
     matchRepository: new MemoryMatchRepository(),
-    jwtSecret: "contract-test-secret-at-least-32-characters",
+    jwtSecret,
+    simulator: {
+      start: async () => ({ is_running: true, interval_ms: 3000 }),
+      stop: async () => ({ is_running: false, interval_ms: 3000 }),
+      setSpeed: async (interval_ms) => ({ is_running: true, interval_ms }),
+    },
   });
 
 describe("match read routes", () => {
@@ -116,5 +127,42 @@ describe("match read routes", () => {
         },
       ],
     });
+  });
+
+  it("restricts simulator control to admins and accepts supported commands", async () => {
+    const api = app();
+    const fanToken = jwt.sign(
+      { email: "fan@example.com", role: "fan" },
+      jwtSecret,
+      { subject: "fan-id", issuer: "krikbuzz-live" },
+    );
+    const adminToken = jwt.sign(
+      { email: "admin@example.com", role: "admin" },
+      jwtSecret,
+      { subject: "admin-id", issuer: "krikbuzz-live" },
+    );
+
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .send({ action: "start" })
+      .expect(401);
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${fanToken}`)
+      .send({ action: "start" })
+      .expect(403);
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ action: "speed", intervalMs: 1200 })
+      .expect(200)
+      .expect({
+        simulation: { is_running: true, interval_ms: 1200 },
+      });
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ action: "speed", intervalMs: 99 })
+      .expect(400);
   });
 });

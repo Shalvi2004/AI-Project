@@ -1,0 +1,200 @@
+import { describe, expect, it } from "vitest";
+import { BallSimulator, type BallPublisher } from "./ball-simulator.js";
+import type {
+  MatchRecord,
+  MatchRepository,
+  NewBall,
+  SimulationState,
+  SimulationStateRepository,
+} from "./match-repository.js";
+import type { ScorecardBall } from "./scorecard-service.js";
+
+const match: MatchRecord = {
+  id: "demo",
+  home_team: "A",
+  away_team: "B",
+  format: "T20",
+  status: "live",
+  created_at: new Date("2026-01-01T00:00:00Z"),
+  updated_at: new Date("2026-01-01T00:00:00Z"),
+};
+
+class MemoryMatchRepository
+  implements MatchRepository, SimulationStateRepository
+{
+  readonly balls: ScorecardBall[] = [];
+  state: SimulationState = {
+    match_id: "demo",
+    is_running: true,
+    interval_ms: 3000,
+    cycle_start_seq: 1,
+  };
+
+  async listMatches() {
+    return [match];
+  }
+
+  async getMatchById(id: string) {
+    return id === "demo" ? match : undefined;
+  }
+
+  async getBalls(_matchId: string, since: number) {
+    return this.balls.filter((ball) => ball.seq > since);
+  }
+
+  async getCurrentCycleBalls() {
+    return this.balls.filter((ball) => ball.seq >= this.state.cycle_start_seq);
+  }
+
+  async appendBall(_matchId: string, ball: NewBall) {
+    const extraType = ball.extra_type?.replace(/[-\s]/g, "_");
+    const stored: ScorecardBall = {
+      ...ball,
+      seq: this.balls.length + 1,
+      is_legal: extraType !== "wide" && extraType !== "no_ball",
+    };
+    this.balls.push(stored);
+    return stored;
+  }
+
+  async ensureSimulationState(_matchId: string, intervalMs: number) {
+    this.state.interval_ms = this.state.interval_ms || intervalMs;
+    return this.state;
+  }
+
+  async getSimulationState() {
+    return this.state;
+  }
+
+  async updateSimulationState(state: SimulationState) {
+    this.state = state;
+  }
+
+  async tryAcquireSimulationLock() {
+    return async () => undefined;
+  }
+}
+
+describe("BallSimulator", () => {
+  it("progresses legal balls across overs and publishes only after persistence", async () => {
+    const repository = new MemoryMatchRepository();
+    const published: string[] = [];
+    const publisher: BallPublisher = {
+      publish: async (_channel, message) => {
+        expect(repository.balls).not.toHaveLength(0);
+        published.push(message);
+      },
+    };
+    const simulator = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      3000,
+      () => 0.4,
+    );
+    await simulator.initialize();
+
+    try {
+      for (let tick = 0; tick < 7; tick += 1) {
+        await simulator.tickNow();
+      }
+      expect(
+        repository.balls.map(({ over, ball_in_over }) => [over, ball_in_over]),
+      ).toEqual([
+        [0, 1],
+        [0, 2],
+        [0, 3],
+        [0, 4],
+        [0, 5],
+        [0, 6],
+        [1, 1],
+      ]);
+      expect(published).toHaveLength(7);
+      expect(JSON.parse(published[0])).toMatchObject({
+        type: "ball",
+        seq: 1,
+      });
+    } finally {
+      await simulator.close();
+    }
+  });
+
+  it("starts a fresh match cycle immediately after the second innings completes", async () => {
+    const repository = new MemoryMatchRepository();
+    repository.balls.push(
+      ...Array.from({ length: 120 }, (_, index) => ({
+        seq: index + 1,
+        innings: 2,
+        over: Math.floor(index / 6),
+        ball_in_over: (index % 6) + 1,
+        batter: "Batter",
+        bowler: "Bowler",
+        runs_bat: 0,
+        extra_type: null,
+        extra_runs: 0,
+        is_legal: true,
+        wicket_type: null,
+        player_out: null,
+      })),
+    );
+    let publishCount = 0;
+    const simulator = new BallSimulator(
+      repository,
+      { publish: async () => void (publishCount += 1) },
+      "demo",
+    );
+    await simulator.initialize();
+
+    try {
+      await simulator.tickNow();
+      expect(repository.state.cycle_start_seq).toBe(121);
+      expect(repository.balls).toHaveLength(121);
+      expect(repository.balls[120]).toMatchObject({
+        seq: 121,
+        innings: 1,
+        over: 0,
+        ball_in_over: 1,
+      });
+      expect(publishCount).toBe(1);
+    } finally {
+      await simulator.close();
+    }
+  });
+
+  it("resumes its innings and over position from persisted deliveries", async () => {
+    const repository = new MemoryMatchRepository();
+    const publisher: BallPublisher = { publish: async () => undefined };
+    const firstRun = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      3000,
+      () => 0.4,
+    );
+    await firstRun.initialize();
+    await firstRun.tickNow();
+    await firstRun.tickNow();
+    await firstRun.tickNow();
+    await firstRun.close();
+
+    const restarted = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      3000,
+      () => 0.4,
+    );
+    await restarted.initialize();
+    try {
+      await restarted.tickNow();
+      expect(repository.balls[3]).toMatchObject({
+        seq: 4,
+        innings: 1,
+        over: 0,
+        ball_in_over: 4,
+      });
+    } finally {
+      await restarted.close();
+    }
+  });
+});

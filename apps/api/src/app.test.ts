@@ -50,6 +50,7 @@ const createTestApp = (repository = new MemoryAuthRepository()) =>
       listMatches: async () => [],
       getMatchById: async () => undefined,
       getBalls: async () => [],
+      getCurrentCycleBalls: async () => [],
       appendBall: async () => {
         throw new Error("Ball insertion is not configured in this test");
       },

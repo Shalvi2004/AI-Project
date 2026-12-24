@@ -27,13 +27,35 @@ export interface MatchRepository {
   listMatches(): Promise<MatchRecord[]>;
   getMatchById(id: string): Promise<MatchRecord | undefined>;
   getBalls(matchId: string, since: number): Promise<ScorecardBall[]>;
+  getCurrentCycleBalls(matchId: string): Promise<ScorecardBall[]>;
   appendBall(matchId: string, ball: NewBall): Promise<ScorecardBall>;
+}
+
+export interface SimulationState {
+  match_id: string;
+  is_running: boolean;
+  interval_ms: number;
+  cycle_start_seq: number;
+}
+
+export interface SimulationStateRepository {
+  ensureSimulationState(
+    matchId: string,
+    intervalMs: number,
+  ): Promise<SimulationState>;
+  getSimulationState(matchId: string): Promise<SimulationState | undefined>;
+  updateSimulationState(state: SimulationState): Promise<void>;
+  tryAcquireSimulationLock(
+    matchId: string,
+  ): Promise<(() => Promise<void>) | undefined>;
 }
 
 type MatchRow = MatchRecord;
 type BallRow = ScorecardBall & { match_id: string };
 
-export class PostgresMatchRepository implements MatchRepository {
+export class PostgresMatchRepository
+  implements MatchRepository, SimulationStateRepository
+{
   constructor(private readonly pool: Pool) {}
 
   async listMatches(): Promise<MatchRecord[]> {
@@ -64,6 +86,95 @@ export class PostgresMatchRepository implements MatchRepository {
       [matchId, since],
     );
     return result.rows;
+  }
+
+  async getCurrentCycleBalls(matchId: string): Promise<ScorecardBall[]> {
+    const result = await this.pool.query<BallRow>(
+      `SELECT b.seq, b.innings, b.over, b.ball_in_over, b.batter, b.bowler,
+              b.runs_bat, b.extra_type, b.extra_runs, b.is_legal,
+              b.wicket_type, b.player_out
+       FROM balls b
+       LEFT JOIN match_simulations s ON s.match_id = b.match_id
+       WHERE b.match_id = $1
+         AND (s.cycle_start_seq IS NULL OR b.seq >= s.cycle_start_seq)
+       ORDER BY b.seq ASC`,
+      [matchId],
+    );
+    return result.rows;
+  }
+
+  async ensureSimulationState(
+    matchId: string,
+    intervalMs: number,
+  ): Promise<SimulationState> {
+    await this.pool.query(
+      `INSERT INTO match_simulations (match_id, interval_ms)
+       VALUES ($1, $2)
+       ON CONFLICT (match_id) DO NOTHING`,
+      [matchId, intervalMs],
+    );
+    const state = await this.getSimulationState(matchId);
+    if (!state)
+      throw new Error(`Simulation state missing for match ${matchId}`);
+    return state;
+  }
+
+  async getSimulationState(
+    matchId: string,
+  ): Promise<SimulationState | undefined> {
+    const result = await this.pool.query<SimulationState>(
+      `SELECT match_id, is_running, interval_ms, cycle_start_seq
+       FROM match_simulations WHERE match_id = $1`,
+      [matchId],
+    );
+    return result.rows[0];
+  }
+
+  async updateSimulationState(state: SimulationState): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE match_simulations
+       SET is_running = $2, interval_ms = $3, cycle_start_seq = $4,
+           updated_at = now()
+       WHERE match_id = $1`,
+      [
+        state.match_id,
+        state.is_running,
+        state.interval_ms,
+        state.cycle_start_seq,
+      ],
+    );
+    if (result.rowCount !== 1) {
+      throw new Error(`Simulation state missing for match ${state.match_id}`);
+    }
+  }
+
+  async tryAcquireSimulationLock(
+    matchId: string,
+  ): Promise<(() => Promise<void>) | undefined> {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
+        [`simulation:${matchId}`],
+      );
+      if (!result.rows[0]?.acquired) {
+        client.release();
+        return undefined;
+      }
+      return async () => {
+        try {
+          await client.query(
+            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+            [`simulation:${matchId}`],
+          );
+        } finally {
+          client.release();
+        }
+      };
+    } catch (error) {
+      client.release();
+      throw error;
+    }
   }
 
   async appendBall(matchId: string, ball: NewBall): Promise<ScorecardBall> {

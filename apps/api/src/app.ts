@@ -1,12 +1,13 @@
 import express from "express";
 import { createAuthRouter, type AuthRepository } from "./auth.js";
-import { createMatchesRouter } from "./matches.js";
+import { createMatchesRouter, type SimulationController } from "./matches.js";
 import type { MatchRepository } from "./match-repository.js";
 
 export const createApp = (options: {
   authRepository: AuthRepository;
   matchRepository: MatchRepository;
   jwtSecret: string;
+  simulator?: SimulationController;
 }) => {
   const app = express();
 
@@ -21,7 +22,14 @@ export const createApp = (options: {
     createAuthRouter(options.authRepository, options.jwtSecret),
   );
 
-  app.use("/api/matches", createMatchesRouter(options.matchRepository));
+  app.use(
+    "/api/matches",
+    createMatchesRouter(
+      options.matchRepository,
+      options.jwtSecret,
+      options.simulator,
+    ),
+  );
 
   app.use(
     (
