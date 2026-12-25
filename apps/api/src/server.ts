@@ -10,6 +10,7 @@ import {
   MIN_SIMULATION_INTERVAL_MS,
 } from "./ball-simulator.js";
 import { PostgresMatchRepository } from "./match-repository.js";
+import { PostgresPredictionRepository } from "./prediction-repository.js";
 import { WebSocketHub } from "./websocket-hub.js";
 
 const port = Number(process.env.API_PORT ?? 3000);
@@ -42,16 +43,20 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const redisPublisher = new Redis(redisUrl);
 const redisSubscriber = redisPublisher.duplicate();
 const matchRepository = new PostgresMatchRepository(pool);
+const predictionRepository = new PostgresPredictionRepository(pool);
 const simulator = new BallSimulator(
   matchRepository,
   redisPublisher,
   "demo",
   simulationIntervalMs,
+  Math.random,
+  predictionRepository,
 );
 const websocketHub = new WebSocketHub(matchRepository, redisSubscriber);
 const app = createApp({
   authRepository: new PostgresAuthRepository(pool),
   matchRepository,
+  predictionRepository,
   jwtSecret,
   simulator,
 });

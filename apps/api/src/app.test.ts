@@ -55,6 +55,14 @@ const createTestApp = (repository = new MemoryAuthRepository()) =>
         throw new Error("Ball insertion is not configured in this test");
       },
     },
+    predictionRepository: {
+      createPrediction: async () => {
+        throw new Error("Prediction insertion is not configured in this test");
+      },
+      listPredictions: async () => [],
+      getLeaderboard: async () => [],
+      scoreCompletedOver: async () => false,
+    },
     jwtSecret,
   });
 

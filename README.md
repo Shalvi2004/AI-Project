@@ -67,8 +67,22 @@ control the demo with `POST /api/matches/demo/simulate` and a bearer token:
 
 Connect to `/ws?matchId=demo&since=<seq>` to receive ball events. The server
 replays stored balls after `since` in order, then streams Redis-published live
-balls. API instances subscribe to match channels and fan events out to their
-local WebSocket clients.
+balls and `{ "type": "leaderboard" }` updates after prediction scores change.
+API instances subscribe to match channels and fan events out to their local
+WebSocket clients.
+
+## Over predictions
+
+- `POST /api/matches/:id/predictions` (bearer token) accepts
+  `{ "innings": 1, "over": 2, "bucket": "6-10" }`. Buckets are `0-5`, `6-10`,
+  and `11+`. A prediction is rejected with `409` once its over has started or
+  if the user already predicted for that match, innings, and over.
+- `GET /api/matches/:id/predictions` (bearer token) returns the caller's
+  predictions and their points once scored.
+- `GET /api/matches/:id/leaderboard` returns users ranked by accumulated points.
+
+Completed overs are scored once: 10 points for the exact runs bucket, 3 for an
+adjacent bucket, and 0 otherwise.
 
 ## Match scorecards
 

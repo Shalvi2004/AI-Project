@@ -14,6 +14,14 @@ export interface BallPublisher {
   publish(channel: string, message: string): Promise<unknown>;
 }
 
+export interface PredictionScorer {
+  scoreCompletedOver(
+    matchId: string,
+    innings: number,
+    over: number,
+  ): Promise<boolean>;
+}
+
 const batters = [
   "Aarav Patel",
   "Ishan Mehta",
@@ -103,6 +111,7 @@ export class BallSimulator {
     private readonly matchId = "demo",
     private readonly initialIntervalMs = DEFAULT_SIMULATION_INTERVAL_MS,
     private readonly random: () => number = Math.random,
+    private readonly predictionScorer?: PredictionScorer,
   ) {
     if (
       !Number.isInteger(initialIntervalMs) ||
@@ -187,6 +196,18 @@ export class BallSimulator {
       let currentBalls = cycleBalls.filter(
         (ball) => ball.seq >= state.cycle_start_seq,
       );
+      const lastBall = currentBalls[currentBalls.length - 1];
+      if (
+        lastBall?.is_legal &&
+        lastBall.ball_in_over === 6 &&
+        (await this.predictionScorer?.scoreCompletedOver(
+          this.matchId,
+          lastBall.innings,
+          lastBall.over,
+        ))
+      ) {
+        await this.publishLeaderboard();
+      }
       let innings = Math.max(1, ...currentBalls.map((ball) => ball.innings));
       const inningsBalls = currentBalls.filter(
         (ball) => ball.innings === innings,
@@ -252,6 +273,17 @@ export class BallSimulator {
         `match:${this.matchId}`,
         JSON.stringify({ type: "ball", ...storedBall }),
       );
+      if (
+        storedBall.is_legal &&
+        storedBall.ball_in_over === 6 &&
+        (await this.predictionScorer?.scoreCompletedOver(
+          this.matchId,
+          storedBall.innings,
+          storedBall.over,
+        ))
+      ) {
+        await this.publishLeaderboard();
+      }
     } finally {
       this.ticking = false;
     }
@@ -267,6 +299,13 @@ export class BallSimulator {
   private clearTimer(): void {
     if (this.timeout) clearTimeout(this.timeout);
     this.timeout = undefined;
+  }
+
+  private async publishLeaderboard(): Promise<void> {
+    await this.publisher.publish(
+      `match:${this.matchId}`,
+      JSON.stringify({ type: "leaderboard" }),
+    );
   }
 
   private schedule(): void {

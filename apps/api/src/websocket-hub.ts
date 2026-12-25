@@ -16,6 +16,12 @@ interface BallMessage extends ScorecardBall {
   type: "ball";
 }
 
+interface LeaderboardMessage {
+  type: "leaderboard";
+}
+
+type MatchMessage = BallMessage | LeaderboardMessage;
+
 interface LocalClient {
   socket: WebSocket;
   replaying: boolean;
@@ -25,9 +31,17 @@ interface LocalClient {
   alive: boolean;
 }
 
-const parseBallMessage = (message: string): BallMessage | undefined => {
+const parseMatchMessage = (message: string): MatchMessage | undefined => {
   try {
     const parsed: unknown = JSON.parse(message);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "leaderboard"
+    ) {
+      return { type: "leaderboard" };
+    }
     if (
       typeof parsed === "object" &&
       parsed !== null &&
@@ -41,7 +55,7 @@ const parseBallMessage = (message: string): BallMessage | undefined => {
       return parsed as BallMessage;
     }
   } catch (error) {
-    console.error("Ignoring invalid Redis ball message", error);
+    console.error("Ignoring invalid Redis match message", error);
   }
   return undefined;
 };
@@ -116,8 +130,10 @@ export class WebSocketHub {
     if (this.started) return;
     this.subscriber.on("pmessage", (_pattern, channel, message) => {
       const matchId = channel.slice("match:".length);
-      const ball = parseBallMessage(message);
-      if (matchId && ball) this.broadcast(matchId, ball);
+      const event = parseMatchMessage(message);
+      if (!matchId || !event) return;
+      if (event.type === "ball") this.broadcast(matchId, event);
+      else this.broadcastLeaderboard(matchId, event);
     });
     await this.subscriber.psubscribe("match:*");
     httpServer.on("upgrade", (request, socket, head) => {
@@ -187,6 +203,26 @@ export class WebSocketHub {
         client.pending.set(ball.seq, ball);
         this.drainLive(client);
       }
+    }
+  }
+
+  private broadcastLeaderboard(
+    matchId: string,
+    message: LeaderboardMessage,
+  ): void {
+    const clients = this.clients.get(matchId);
+    if (!clients) return;
+    for (const client of clients) {
+      if (client.socket.readyState !== WebSocket.OPEN) continue;
+      client.socket.send(JSON.stringify(message), (error?: Error) => {
+        if (error) {
+          console.error(
+            "Failed to send leaderboard to WebSocket client",
+            error,
+          );
+          client.socket.terminate();
+        }
+      });
     }
   }
 

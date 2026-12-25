@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
 import { createApp } from "./app.js";
 import type { MatchRecord, MatchRepository } from "./match-repository.js";
+import {
+  PredictionConflictError,
+  type PredictionInput,
+  type PredictionRecord,
+  type PredictionRepository,
+} from "./prediction-repository.js";
 import type { ScorecardBall } from "./scorecard-service.js";
 
 const match: MatchRecord = {
@@ -67,8 +73,58 @@ class MemoryMatchRepository implements MatchRepository {
   }
 }
 
+class MemoryPredictionRepository implements PredictionRepository {
+  readonly predictions: PredictionRecord[] = [];
+  latestOver: { innings: number; over: number } | undefined;
+
+  async createPrediction(input: PredictionInput) {
+    if (
+      this.latestOver &&
+      (input.innings < this.latestOver.innings ||
+        (input.innings === this.latestOver.innings &&
+          input.over <= this.latestOver.over))
+    ) {
+      throw new PredictionConflictError("Predictions are closed for this over");
+    }
+    if (
+      this.predictions.some(
+        (prediction) =>
+          prediction.user_id === input.user_id &&
+          prediction.match_id === input.match_id &&
+          prediction.innings === input.innings &&
+          prediction.over === input.over,
+      )
+    ) {
+      throw new PredictionConflictError("You already predicted for this over");
+    }
+    const prediction: PredictionRecord = {
+      ...input,
+      id: `${input.user_id}-${input.innings}-${input.over}`,
+      points: null,
+      created_at: new Date("2026-01-01T00:00:00Z"),
+    };
+    this.predictions.push(prediction);
+    return prediction;
+  }
+
+  async listPredictions(matchId: string, userId: string) {
+    return this.predictions.filter(
+      (prediction) =>
+        prediction.match_id === matchId && prediction.user_id === userId,
+    );
+  }
+
+  async getLeaderboard() {
+    return [];
+  }
+
+  async scoreCompletedOver() {
+    return false;
+  }
+}
+
 const jwtSecret = "contract-test-secret-at-least-32-characters";
-const app = () =>
+const app = (predictionRepository = new MemoryPredictionRepository()) =>
   createApp({
     authRepository: {
       findUserByEmail: async () => undefined,
@@ -77,6 +133,7 @@ const app = () =>
       },
     },
     matchRepository: new MemoryMatchRepository(),
+    predictionRepository,
     jwtSecret,
     simulator: {
       start: async () => ({ is_running: true, interval_ms: 3000 }),
@@ -164,5 +221,63 @@ describe("match read routes", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ action: "speed", intervalMs: 99 })
       .expect(400);
+  });
+
+  it("closes predictions once their over starts and returns a user's predictions", async () => {
+    const predictionRepository = new MemoryPredictionRepository();
+    const api = app(predictionRepository);
+    const token = jwt.sign(
+      { email: "fan@example.com", role: "fan" },
+      jwtSecret,
+      { subject: "fan-id", issuer: "krikbuzz-live" },
+    );
+
+    await request(api)
+      .post("/api/matches/demo/predictions")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ innings: 1, over: 0, bucket: "6-10" })
+      .expect(201);
+    predictionRepository.latestOver = { innings: 1, over: 0 };
+
+    await request(api)
+      .post("/api/matches/demo/predictions")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ innings: 1, over: 0, bucket: "11+" })
+      .expect(409);
+    await request(api)
+      .post("/api/matches/demo/predictions")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ innings: 1, over: 1, bucket: "invalid" })
+      .expect(400);
+
+    const mine = await request(api)
+      .get("/api/matches/demo/predictions")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(mine.body.predictions).toMatchObject([
+      { innings: 1, over: 0, bucket: "6-10", points: null },
+    ]);
+    await request(api)
+      .get("/api/matches/demo/leaderboard")
+      .expect(200, { leaderboard: [] });
+  });
+
+  it("returns 409 for concurrent duplicate predictions", async () => {
+    const api = app();
+    const token = jwt.sign(
+      { email: "fan@example.com", role: "fan" },
+      jwtSecret,
+      { subject: "fan-id", issuer: "krikbuzz-live" },
+    );
+    const submit = () =>
+      request(api)
+        .post("/api/matches/demo/predictions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ innings: 1, over: 0, bucket: "0-5" });
+
+    const responses = await Promise.all([submit(), submit()]);
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      201, 409,
+    ]);
   });
 });

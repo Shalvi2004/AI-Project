@@ -2,6 +2,10 @@ import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireRole } from "./auth.js";
 import type { MatchRepository } from "./match-repository.js";
+import {
+  PredictionConflictError,
+  type PredictionRepository,
+} from "./prediction-repository.js";
 import { ScorecardService } from "./scorecard-service.js";
 
 export interface SimulationController {
@@ -27,8 +31,15 @@ const simulationCommandSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+const predictionSchema = z.object({
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(0),
+  bucket: z.enum(["0-5", "6-10", "11+"]),
+});
+
 export const createMatchesRouter = (
   repository: MatchRepository,
+  predictionRepository: PredictionRepository,
   jwtSecret: string,
   simulator?: SimulationController,
   scorecardService = new ScorecardService(),
@@ -106,6 +117,84 @@ export const createMatchesRouter = (
       }
       const balls = await repository.getCurrentCycleBalls(match.id);
       response.json(scorecardService.build(match, balls));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    "/:id/predictions",
+    authenticate(jwtSecret),
+    async (request, response, next) => {
+      const parsed = predictionSchema.safeParse(request.body);
+      if (!parsed.success) {
+        response.status(400).json({ error: "Invalid prediction" });
+        return;
+      }
+      try {
+        const matchId = request.params.id;
+        if (typeof matchId !== "string") {
+          response.status(400).json({ error: "Invalid match id" });
+          return;
+        }
+        const match = await repository.getMatchById(matchId);
+        if (!match) {
+          response.status(404).json({ error: "Match not found" });
+          return;
+        }
+        const prediction = await predictionRepository.createPrediction({
+          ...parsed.data,
+          match_id: match.id,
+          user_id: request.authUser!.id,
+        });
+        response.status(201).json({ prediction });
+      } catch (error) {
+        if (error instanceof PredictionConflictError) {
+          response.status(409).json({ error: error.message });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    "/:id/predictions",
+    authenticate(jwtSecret),
+    async (request, response, next) => {
+      try {
+        const matchId = request.params.id;
+        if (typeof matchId !== "string") {
+          response.status(400).json({ error: "Invalid match id" });
+          return;
+        }
+        const match = await repository.getMatchById(matchId);
+        if (!match) {
+          response.status(404).json({ error: "Match not found" });
+          return;
+        }
+        response.json({
+          predictions: await predictionRepository.listPredictions(
+            match.id,
+            request.authUser!.id,
+          ),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get("/:id/leaderboard", async (request, response, next) => {
+    try {
+      const match = await repository.getMatchById(request.params.id);
+      if (!match) {
+        response.status(404).json({ error: "Match not found" });
+        return;
+      }
+      response.json({
+        leaderboard: await predictionRepository.getLeaderboard(match.id),
+      });
     } catch (error) {
       next(error);
     }

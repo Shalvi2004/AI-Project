@@ -101,6 +101,14 @@ class MemoryRedisSubscriber {
       JSON.stringify({ type: "ball", ...makeBall(seq) }),
     );
   }
+
+  publishLeaderboard() {
+    this.listener?.(
+      "match:*",
+      "match:demo",
+      JSON.stringify({ type: "leaderboard" }),
+    );
+  }
 }
 
 const startHub = async (
@@ -224,6 +232,18 @@ describe("WebSocketHub integration", () => {
     await waitFor(() => client.messages.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(client.messages.map((message) => message.seq)).toEqual([1]);
+
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
+  });
+
+  it("broadcasts leaderboard updates to connected match clients", async () => {
+    const repository = new MemoryMatchRepository();
+    const fixture = await startHub(repository);
+    const client = await connect(fixture.url);
+
+    fixture.subscriber.publishLeaderboard();
+    await waitFor(() => client.messages.length === 1);
+    expect(client.messages[0]).toEqual({ type: "leaderboard" });
 
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });

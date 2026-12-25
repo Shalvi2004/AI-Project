@@ -119,6 +119,40 @@ describe("BallSimulator", () => {
     }
   });
 
+  it("scores a completed over and publishes a leaderboard update", async () => {
+    const repository = new MemoryMatchRepository();
+    const published: string[] = [];
+    const simulator = new BallSimulator(
+      repository,
+      { publish: async (_channel, message) => void published.push(message) },
+      "demo",
+      3000,
+      () => 0.4,
+      {
+        scoreCompletedOver: async (_matchId, innings, over) => {
+          expect([innings, over]).toEqual([1, 0]);
+          return true;
+        },
+      },
+    );
+    await simulator.initialize();
+
+    try {
+      for (let tick = 0; tick < 6; tick += 1) await simulator.tickNow();
+      expect(published.map((message) => JSON.parse(message).type)).toEqual([
+        "ball",
+        "ball",
+        "ball",
+        "ball",
+        "ball",
+        "ball",
+        "leaderboard",
+      ]);
+    } finally {
+      await simulator.close();
+    }
+  });
+
   it("starts a fresh match cycle immediately after the second innings completes", async () => {
     const repository = new MemoryMatchRepository();
     repository.balls.push(
