@@ -69,7 +69,13 @@ Connect to `/ws?matchId=demo&since=<seq>` to receive ball events. The server
 replays stored balls after `since` in order, then streams Redis-published live
 balls and `{ "type": "leaderboard" }` updates after prediction scores change.
 API instances subscribe to match channels and fan events out to their local
-WebSocket clients.
+WebSocket clients. Each ball's commentary is generated and persisted
+asynchronously, then broadcast as
+`{ "type": "commentary", "seq": 1, "text": "..." }`; it never holds up the ball
+event and falls back to a short template if generation fails or takes over two
+seconds. Completed innings also publish a persisted
+`{ "type": "innings_summary", "innings": 1, "highlights": ["...", "...", "..."] }`
+event.
 
 ## Over predictions
 
@@ -94,6 +100,16 @@ adjacent bucket, and 0 otherwise.
   deliveries only, and a zero-ball run rate is `0`. It displays the current
   simulated match cycle; the balls endpoint and WebSocket sequence retain the
   complete per-match history across cycles.
+
+  ## Ask the match
+
+  `POST /api/matches/:id/ask` accepts `{ "question": "Who scored the most?" }`
+  and returns `{ "answer": "..." }`. The LLM can only select from vetted,
+  Zod-validated match-stat functions; the API executes the selected function
+  against stored balls and uses those results to phrase the answer. Numeric claims
+  are checked against the results, with a data-only template fallback. Questions
+  outside the available match statistics return
+  `I can't answer that from this match's data.`
 
 ## Match chat
 

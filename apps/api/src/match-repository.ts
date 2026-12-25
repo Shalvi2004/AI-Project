@@ -1,6 +1,10 @@
 import type { Pool } from "pg";
 import type { ScorecardBall, ScorecardMatch } from "./scorecard-service.js";
 
+export interface MatchPublisher {
+  publish(channel: string, message: string): Promise<unknown>;
+}
+
 export interface MatchRecord extends ScorecardMatch {
   home_team: string;
   away_team: string;
@@ -31,6 +35,29 @@ export interface MatchRepository {
   appendBall(matchId: string, ball: NewBall): Promise<ScorecardBall>;
 }
 
+export interface CommentaryRepository {
+  updateBallCommentary(
+    matchId: string,
+    seq: number,
+    commentary: string,
+  ): Promise<void>;
+}
+
+export interface InningsSummaryRecord {
+  innings: number;
+  runs: number;
+  wickets: number;
+  legal_balls: number;
+  highlights: string[];
+}
+
+export interface InningsSummaryRepository {
+  saveInningsSummary(
+    matchId: string,
+    summary: InningsSummaryRecord,
+  ): Promise<void>;
+}
+
 export interface SimulationState {
   match_id: string;
   is_running: boolean;
@@ -54,7 +81,11 @@ type MatchRow = MatchRecord;
 type BallRow = ScorecardBall & { match_id: string };
 
 export class PostgresMatchRepository
-  implements MatchRepository, SimulationStateRepository
+  implements
+    MatchRepository,
+    SimulationStateRepository,
+    CommentaryRepository,
+    InningsSummaryRepository
 {
   constructor(private readonly pool: Pool) {}
 
@@ -225,5 +256,42 @@ export class PostgresMatchRepository
     } finally {
       client.release();
     }
+  }
+
+  async updateBallCommentary(
+    matchId: string,
+    seq: number,
+    commentary: string,
+  ): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE balls SET commentary = $3 WHERE match_id = $1 AND seq = $2`,
+      [matchId, seq, commentary],
+    );
+    if (result.rowCount !== 1) {
+      throw new Error(`Ball ${seq} missing for match ${matchId}`);
+    }
+  }
+
+  async saveInningsSummary(
+    matchId: string,
+    summary: InningsSummaryRecord,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO innings_summaries
+           (match_id, innings, runs, wickets, legal_balls, highlights, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now())
+         ON CONFLICT (match_id, innings) DO UPDATE
+         SET runs = EXCLUDED.runs, wickets = EXCLUDED.wickets,
+             legal_balls = EXCLUDED.legal_balls, highlights = EXCLUDED.highlights,
+             updated_at = now()`,
+      [
+        matchId,
+        summary.innings,
+        summary.runs,
+        summary.wickets,
+        summary.legal_balls,
+        JSON.stringify(summary.highlights),
+      ],
+    );
   }
 }

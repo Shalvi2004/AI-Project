@@ -4,15 +4,16 @@ import {
   type ScorecardInnings,
 } from "./scorecard-service.js";
 import type {
+  MatchPublisher,
   MatchRepository,
   NewBall,
   SimulationState,
   SimulationStateRepository,
 } from "./match-repository.js";
+import type { CommentaryService } from "./commentary-service.js";
+import type { InningsSummaryService } from "./innings-summary-service.js";
 
-export interface BallPublisher {
-  publish(channel: string, message: string): Promise<unknown>;
-}
+export type BallPublisher = MatchPublisher;
 
 export interface PredictionScorer {
   scoreCompletedOver(
@@ -112,6 +113,8 @@ export class BallSimulator {
     private readonly initialIntervalMs = DEFAULT_SIMULATION_INTERVAL_MS,
     private readonly random: () => number = Math.random,
     private readonly predictionScorer?: PredictionScorer,
+    private readonly commentaryService?: CommentaryService,
+    private readonly inningsSummaryService?: InningsSummaryService,
   ) {
     if (
       !Number.isInteger(initialIntervalMs) ||
@@ -227,6 +230,16 @@ export class BallSimulator {
         card.runs > firstInnings.runs;
 
       if (card?.innings_over || chaseComplete) {
+        void this.inningsSummaryService
+          ?.summarize(
+            this.matchId,
+            innings,
+            currentBalls,
+            state.cycle_start_seq,
+          )
+          .catch((error: unknown) => {
+            console.error("Innings summary persistence failed", error);
+          });
         if (innings !== 1) {
           const lastSeq = Math.max(
             state.cycle_start_seq - 1,
@@ -271,8 +284,53 @@ export class BallSimulator {
       const storedBall = await this.repository.appendBall(this.matchId, ball);
       await this.publisher.publish(
         `match:${this.matchId}`,
-        JSON.stringify({ type: "ball", ...storedBall }),
+        JSON.stringify({ type: "ball", ...storedBall, commentary: null }),
       );
+      const storedCycleBalls = [...currentBalls, storedBall];
+      const updatedCard = scorecards.build(
+        { id: this.matchId, format: "T20" },
+        storedCycleBalls.filter((ball) => ball.innings === nextInnings),
+      ).innings[0];
+      const updatedFirstInnings = scorecards.build(
+        { id: this.matchId, format: "T20" },
+        storedCycleBalls.filter((ball) => ball.innings === 1),
+      ).innings[0];
+      if (
+        updatedCard?.innings_over ||
+        (nextInnings === 2 &&
+          updatedFirstInnings !== undefined &&
+          updatedCard !== undefined &&
+          updatedCard.runs > updatedFirstInnings.runs)
+      ) {
+        void this.inningsSummaryService
+          ?.summarize(
+            this.matchId,
+            nextInnings,
+            storedCycleBalls,
+            state.cycle_start_seq,
+          )
+          .catch((error: unknown) => {
+            console.error("Innings summary persistence failed", error);
+          });
+      }
+      const commentaryState = updatedCard
+        ? {
+            innings: updatedCard.innings,
+            runs: updatedCard.runs,
+            wickets: updatedCard.wickets,
+            overs: updatedCard.overs,
+          }
+        : {
+            innings: storedBall.innings,
+            runs: storedBall.runs_bat + storedBall.extra_runs,
+            wickets: storedBall.wicket_type ? 1 : 0,
+            overs: "0.0",
+          };
+      void this.commentaryService
+        ?.createForBall(this.matchId, storedBall, commentaryState)
+        .catch((error: unknown) => {
+          console.error("Ball commentary persistence failed", error);
+        });
       if (
         storedBall.is_legal &&
         storedBall.ball_in_over === 6 &&

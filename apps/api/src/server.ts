@@ -7,6 +7,8 @@ import { CHAT_MODERATION_TIMEOUT_MS } from "./chat-moderation.js";
 import { PostgresChatRepository } from "./chat-repository.js";
 import { RedisSlidingWindowRateLimiter } from "./chat-rate-limiter.js";
 import { createLLMProvider } from "./llm-provider.js";
+import { CommentaryService } from "./commentary-service.js";
+import { InningsSummaryService } from "./innings-summary-service.js";
 import {
   BallSimulator,
   DEFAULT_SIMULATION_INTERVAL_MS,
@@ -55,6 +57,17 @@ const redisSubscriber = redisPublisher.duplicate();
 const matchRepository = new PostgresMatchRepository(pool);
 const predictionRepository = new PostgresPredictionRepository(pool);
 const chatRepository = new PostgresChatRepository(pool);
+const llmProvider = createLLMProvider();
+const commentaryService = new CommentaryService(
+  llmProvider,
+  matchRepository,
+  redisPublisher,
+);
+const inningsSummaryService = new InningsSummaryService(
+  llmProvider,
+  matchRepository,
+  redisPublisher,
+);
 const simulator = new BallSimulator(
   matchRepository,
   redisPublisher,
@@ -62,6 +75,8 @@ const simulator = new BallSimulator(
   simulationIntervalMs,
   Math.random,
   predictionRepository,
+  commentaryService,
+  inningsSummaryService,
 );
 const websocketHub = new WebSocketHub(matchRepository, redisSubscriber);
 const app = createApp({
@@ -73,7 +88,7 @@ const app = createApp({
   chat: {
     repository: chatRepository,
     rateLimiter: new RedisSlidingWindowRateLimiter(redisPublisher),
-    provider: createLLMProvider(),
+    provider: llmProvider,
     publisher: redisPublisher,
     moderationTimeoutMs: llmTimeoutMs,
   },

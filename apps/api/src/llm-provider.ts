@@ -1,5 +1,11 @@
 export interface LLMProvider {
   classify(text: string, signal: AbortSignal): Promise<string>;
+  generate(
+    systemPrompt: string,
+    input: string,
+    signal: AbortSignal,
+    outputFormat?: "json" | "text",
+  ): Promise<string>;
 }
 
 const MODERATION_INSTRUCTIONS =
@@ -12,9 +18,7 @@ const checkedFetch = async (
 ): Promise<globalThis.Response> => {
   const response = await fetch(input, init);
   if (!response.ok) {
-    throw new Error(
-      `${providerName} moderation request failed (${response.status})`,
-    );
+    throw new Error(`${providerName} request failed (${response.status})`);
   }
   return response;
 };
@@ -26,6 +30,20 @@ export class GeminiProvider implements LLMProvider {
   ) {}
 
   async classify(text: string, signal: AbortSignal): Promise<string> {
+    return this.generate(
+      MODERATION_INSTRUCTIONS,
+      JSON.stringify(text),
+      signal,
+      "json",
+    );
+  }
+
+  async generate(
+    systemPrompt: string,
+    input: string,
+    signal: AbortSignal,
+    outputFormat: "json" | "text" = "json",
+  ): Promise<string> {
     const response = await checkedFetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
       {
@@ -36,9 +54,12 @@ export class GeminiProvider implements LLMProvider {
         },
         signal,
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: MODERATION_INSTRUCTIONS }] },
-          contents: [{ role: "user", parts: [{ text: JSON.stringify(text) }] }],
-          generationConfig: { responseMimeType: "application/json" },
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: input }] }],
+          generationConfig:
+            outputFormat === "json"
+              ? { responseMimeType: "application/json" }
+              : undefined,
         }),
       },
       "Gemini",
@@ -50,7 +71,7 @@ export class GeminiProvider implements LLMProvider {
       !("candidates" in result) ||
       !Array.isArray(result.candidates)
     ) {
-      throw new Error("Gemini returned an invalid moderation response");
+      throw new Error("Gemini returned an invalid LLM response");
     }
     const candidate = result.candidates[0];
     if (
@@ -62,7 +83,7 @@ export class GeminiProvider implements LLMProvider {
       !("parts" in candidate.content) ||
       !Array.isArray(candidate.content.parts)
     ) {
-      throw new Error("Gemini returned no moderation content");
+      throw new Error("Gemini returned no LLM content");
     }
     const part = candidate.content.parts[0];
     if (
@@ -71,7 +92,7 @@ export class GeminiProvider implements LLMProvider {
       !("text" in part) ||
       typeof part.text !== "string"
     ) {
-      throw new Error("Gemini returned no moderation text");
+      throw new Error("Gemini returned no LLM text");
     }
     return part.text;
   }
@@ -84,6 +105,20 @@ export class GroqProvider implements LLMProvider {
   ) {}
 
   async classify(text: string, signal: AbortSignal): Promise<string> {
+    return this.generate(
+      MODERATION_INSTRUCTIONS,
+      JSON.stringify(text),
+      signal,
+      "json",
+    );
+  }
+
+  async generate(
+    systemPrompt: string,
+    input: string,
+    signal: AbortSignal,
+    outputFormat: "json" | "text" = "json",
+  ): Promise<string> {
     const response = await checkedFetch(
       "https://api.groq.com/openai/v1/chat/completions",
       {
@@ -96,10 +131,12 @@ export class GroqProvider implements LLMProvider {
         body: JSON.stringify({
           model: this.model,
           messages: [
-            { role: "system", content: MODERATION_INSTRUCTIONS },
-            { role: "user", content: JSON.stringify(text) },
+            { role: "system", content: systemPrompt },
+            { role: "user", content: input },
           ],
-          response_format: { type: "json_object" },
+          ...(outputFormat === "json"
+            ? { response_format: { type: "json_object" } }
+            : {}),
           temperature: 0,
         }),
       },
@@ -112,7 +149,7 @@ export class GroqProvider implements LLMProvider {
       !("choices" in result) ||
       !Array.isArray(result.choices)
     ) {
-      throw new Error("Groq returned an invalid moderation response");
+      throw new Error("Groq returned an invalid LLM response");
     }
     const choice = result.choices[0];
     if (
@@ -124,7 +161,7 @@ export class GroqProvider implements LLMProvider {
       !("content" in choice.message) ||
       typeof choice.message.content !== "string"
     ) {
-      throw new Error("Groq returned no moderation content");
+      throw new Error("Groq returned no LLM content");
     }
     return choice.message.content;
   }
@@ -137,6 +174,14 @@ export class MockProvider implements LLMProvider {
   ) {}
 
   async classify(_text: string, signal: AbortSignal): Promise<string> {
+    return this.generate("", "", signal);
+  }
+
+  async generate(
+    _systemPrompt: string,
+    _input: string,
+    signal: AbortSignal,
+  ): Promise<string> {
     if (this.delayMs > 0) {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, this.delayMs);
@@ -144,7 +189,7 @@ export class MockProvider implements LLMProvider {
           "abort",
           () => {
             clearTimeout(timer);
-            reject(new Error("Mock moderation request aborted"));
+            reject(new Error("Mock LLM request aborted"));
           },
           { once: true },
         );

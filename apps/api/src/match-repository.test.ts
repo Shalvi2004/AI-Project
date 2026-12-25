@@ -86,3 +86,37 @@ describe("PostgresMatchRepository.appendBall", () => {
     expect(statements).not.toContain("COMMIT");
   });
 });
+
+describe("PostgresMatchRepository AI persistence", () => {
+  it("stores generated commentary and innings highlights as parameterized values", async () => {
+    const statements: Array<{ sql: string; params?: unknown[] }> = [];
+    const pool = {
+      query: async (sql: string, params?: unknown[]) => {
+        statements.push({ sql, params });
+        return { rowCount: 1, rows: [] };
+      },
+    } as unknown as Pool;
+    const repository = new PostgresMatchRepository(pool);
+
+    await repository.updateBallCommentary("demo", 12, "A crisp boundary!");
+    await repository.saveInningsSummary("demo", {
+      innings: 1,
+      runs: 42,
+      wickets: 3,
+      legal_balls: 30,
+      highlights: ["First", "Second", "Third"],
+    });
+
+    expect(statements[0].sql).toContain("UPDATE balls SET commentary");
+    expect(statements[0].params).toEqual(["demo", 12, "A crisp boundary!"]);
+    expect(statements[1].sql).toContain("INSERT INTO innings_summaries");
+    expect(statements[1].params).toEqual([
+      "demo",
+      1,
+      42,
+      3,
+      30,
+      '["First","Second","Third"]',
+    ]);
+  });
+});

@@ -381,6 +381,22 @@ describe("match read routes", () => {
     });
   });
 
+  it("validates match questions and returns the configured refusal for unknown intent", async () => {
+    const api = app();
+    await request(api)
+      .post("/api/matches/demo/ask")
+      .send({ question: "" })
+      .expect(400);
+
+    const response = await request(api)
+      .post("/api/matches/demo/ask")
+      .send({ question: "What is the weather today?" })
+      .expect(200);
+    expect(response.body.answer).toBe(
+      "I can't answer that from this match's data.",
+    );
+  });
+
   it("restricts simulator control to admins and accepts supported commands", async () => {
     const api = app();
     const fanToken = jwt.sign(

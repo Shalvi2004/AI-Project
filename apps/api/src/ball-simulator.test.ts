@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BallSimulator, type BallPublisher } from "./ball-simulator.js";
+import { CommentaryService } from "./commentary-service.js";
+import { MockProvider } from "./llm-provider.js";
 import type {
   MatchRecord,
   MatchRepository,
@@ -23,6 +25,7 @@ class MemoryMatchRepository
   implements MatchRepository, SimulationStateRepository
 {
   readonly balls: ScorecardBall[] = [];
+  readonly commentaries = new Map<number, string>();
   state: SimulationState = {
     match_id: "demo",
     is_running: true,
@@ -55,6 +58,14 @@ class MemoryMatchRepository
     };
     this.balls.push(stored);
     return stored;
+  }
+
+  async updateBallCommentary(
+    _matchId: string,
+    seq: number,
+    commentary: string,
+  ) {
+    this.commentaries.set(seq, commentary);
   }
 
   async ensureSimulationState(_matchId: string, intervalMs: number) {
@@ -113,7 +124,44 @@ describe("BallSimulator", () => {
       expect(JSON.parse(published[0])).toMatchObject({
         type: "ball",
         seq: 1,
+        commentary: null,
       });
+    } finally {
+      await simulator.close();
+    }
+  });
+
+  it("broadcasts the ball without waiting for slow asynchronous commentary", async () => {
+    const repository = new MemoryMatchRepository();
+    const published: string[] = [];
+    const commentary = new CommentaryService(
+      new MockProvider("Late commentary", 100),
+      repository,
+      { publish: async (_channel, message) => void published.push(message) },
+    );
+    const simulator = new BallSimulator(
+      repository,
+      { publish: async (_channel, message) => void published.push(message) },
+      "demo",
+      3000,
+      () => 0.4,
+      undefined,
+      commentary,
+    );
+    await simulator.initialize();
+
+    try {
+      await simulator.tickNow();
+      expect(published.map((message) => JSON.parse(message).type)).toEqual([
+        "ball",
+      ]);
+      expect(JSON.parse(published[0])).toHaveProperty("commentary", null);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(published.map((message) => JSON.parse(message).type)).toEqual([
+        "ball",
+        "commentary",
+      ]);
+      expect(repository.commentaries.get(1)).toBe("Late commentary");
     } finally {
       await simulator.close();
     }

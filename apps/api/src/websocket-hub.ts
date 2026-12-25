@@ -26,7 +26,24 @@ interface ChatMessage extends Omit<ChatMessageRecord, "created_at"> {
   created_at: string;
 }
 
-type MatchMessage = BallMessage | ChatMessage | LeaderboardMessage;
+interface CommentaryMessage {
+  type: "commentary";
+  seq: number;
+  text: string;
+}
+
+interface InningsSummaryMessage {
+  type: "innings_summary";
+  innings: number;
+  highlights: string[];
+}
+
+type MatchMessage =
+  | BallMessage
+  | ChatMessage
+  | LeaderboardMessage
+  | CommentaryMessage
+  | InningsSummaryMessage;
 
 interface LocalClient {
   socket: WebSocket;
@@ -67,6 +84,35 @@ const parseMatchMessage = (message: string): MatchMessage | undefined => {
       parsed.type === "leaderboard"
     ) {
       return { type: "leaderboard" };
+    }
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "commentary" &&
+      "seq" in parsed &&
+      typeof parsed.seq === "number" &&
+      Number.isSafeInteger(parsed.seq) &&
+      parsed.seq > 0 &&
+      "text" in parsed &&
+      typeof parsed.text === "string"
+    ) {
+      return parsed as CommentaryMessage;
+    }
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "innings_summary" &&
+      "innings" in parsed &&
+      typeof parsed.innings === "number" &&
+      Number.isSafeInteger(parsed.innings) &&
+      parsed.innings > 0 &&
+      "highlights" in parsed &&
+      Array.isArray(parsed.highlights) &&
+      parsed.highlights.every((highlight) => typeof highlight === "string")
+    ) {
+      return parsed as InningsSummaryMessage;
     }
     if (
       typeof parsed === "object" &&
@@ -161,8 +207,10 @@ export class WebSocketHub {
       if (event.type === "ball") this.broadcast(matchId, event);
       else if (event.type === "leaderboard") {
         this.broadcastLeaderboard(matchId, event);
-      } else {
+      } else if (event.type === "chat") {
         this.broadcastChat(matchId, event);
+      } else {
+        this.broadcastSupplement(matchId, event);
       }
     });
     await this.subscriber.psubscribe("match:*");
@@ -264,6 +312,26 @@ export class WebSocketHub {
       client.socket.send(JSON.stringify(message), (error?: Error) => {
         if (error) {
           console.error("Failed to send chat to WebSocket client", error);
+          client.socket.terminate();
+        }
+      });
+    }
+  }
+
+  private broadcastSupplement(
+    matchId: string,
+    message: CommentaryMessage | InningsSummaryMessage,
+  ): void {
+    const clients = this.clients.get(matchId);
+    if (!clients) return;
+    for (const client of clients) {
+      if (client.socket.readyState !== WebSocket.OPEN) continue;
+      client.socket.send(JSON.stringify(message), (error?: Error) => {
+        if (error) {
+          console.error(
+            "Failed to send match update to WebSocket client",
+            error,
+          );
           client.socket.terminate();
         }
       });

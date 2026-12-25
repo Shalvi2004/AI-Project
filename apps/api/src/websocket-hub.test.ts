@@ -124,6 +124,10 @@ class MemoryRedisSubscriber {
       JSON.stringify({ type: "chat", ...message }),
     );
   }
+
+  publishMatchUpdate(message: object) {
+    this.listener?.("match:*", "match:demo", JSON.stringify(message));
+  }
 }
 
 const startHub = async (
@@ -282,6 +286,34 @@ describe("WebSocketHub integration", () => {
       text: "Great shot!",
     });
 
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
+  });
+
+  it("broadcasts commentary and innings summaries to connected match clients", async () => {
+    const repository = new MemoryMatchRepository();
+    const fixture = await startHub(repository);
+    const client = await connect(fixture.url);
+
+    fixture.subscriber.publishMatchUpdate({
+      type: "commentary",
+      seq: 1,
+      text: "A crisp boundary!",
+    });
+    fixture.subscriber.publishMatchUpdate({
+      type: "innings_summary",
+      innings: 1,
+      highlights: ["First", "Second", "Third"],
+    });
+    await waitFor(() => client.messages.length === 2);
+
+    expect(client.messages).toEqual([
+      { type: "commentary", seq: 1, text: "A crisp boundary!" },
+      {
+        type: "innings_summary",
+        innings: 1,
+        highlights: ["First", "Second", "Third"],
+      },
+    ]);
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });
 });

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireRole } from "./auth.js";
 import { moderateChatMessage } from "./chat-moderation.js";
+import { AskService } from "./ask-service.js";
 import type { ChatRepository } from "./chat-repository.js";
 import type { ChatRateLimiter } from "./chat-rate-limiter.js";
 import type { LLMProvider } from "./llm-provider.js";
@@ -56,6 +57,9 @@ const predictionSchema = z.object({
 const chatSchema = z.object({
   text: z.string().trim().min(1).max(1000),
 });
+const askSchema = z.object({
+  question: z.string().trim().min(1).max(1000),
+});
 
 export const createMatchesRouter = (
   repository: MatchRepository,
@@ -66,6 +70,9 @@ export const createMatchesRouter = (
   chat?: ChatDependencies,
 ) => {
   const router = Router();
+  const askService = chat
+    ? new AskService(repository, chat.provider)
+    : undefined;
 
   router.get("/", async (_request, response, next) => {
     try {
@@ -138,6 +145,30 @@ export const createMatchesRouter = (
       }
       const balls = await repository.getCurrentCycleBalls(match.id);
       response.json(scorecardService.build(match, balls));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/:id/ask", async (request, response, next) => {
+    const parsed = askSchema.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Invalid match question" });
+      return;
+    }
+    if (!askService) {
+      response.status(503).json({ error: "Match questions are unavailable" });
+      return;
+    }
+    try {
+      const match = await repository.getMatchById(request.params.id);
+      if (!match) {
+        response.status(404).json({ error: "Match not found" });
+        return;
+      }
+      response.json({
+        answer: await askService.answer(match.id, parsed.data.question),
+      });
     } catch (error) {
       next(error);
     }
