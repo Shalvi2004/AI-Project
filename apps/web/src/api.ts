@@ -130,6 +130,10 @@ export const matchSocketUrl = (matchId: string, lastSeq: number) => {
   if (url.protocol !== "ws:" && url.protocol !== "wss:") {
     throw new Error("VITE_WS_URL must use ws:// or wss://.");
   }
+  if (url.pathname === "/") url.pathname = "/ws";
+  if (url.pathname !== "/ws") {
+    throw new Error("VITE_WS_URL must point to the /ws endpoint.");
+  }
 
   url.searchParams.set("matchId", matchId);
   url.searchParams.set("since", String(lastSeq));

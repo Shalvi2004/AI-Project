@@ -20,7 +20,7 @@ import { PostgresMatchRepository } from "./match-repository.js";
 import { PostgresPredictionRepository } from "./prediction-repository.js";
 import { WebSocketHub } from "./websocket-hub.js";
 
-const port = Number(process.env.API_PORT ?? 3000);
+const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000);
 const jwtSecret = process.env.JWT_SECRET;
 const redisUrl = process.env.REDIS_URL;
 const simulationIntervalMs = Number(
@@ -106,8 +106,8 @@ const server = createServer(app);
 const start = async () => {
   await simulator.initialize();
   await websocketHub.start(server);
-  server.listen(port, () => {
-    console.log(`API listening on port ${port}`);
+  server.listen(port, "0.0.0.0", () => {
+    console.log(`API listening on 0.0.0.0:${port}`);
   });
 };
 

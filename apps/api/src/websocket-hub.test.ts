@@ -154,10 +154,8 @@ const startHub = async (
   return { hub, server, subscriber, url };
 };
 
-const connect = async (url: string, origin?: string) => {
-  const socket = origin
-    ? new WebSocket(url, { headers: { Origin: origin } })
-    : new WebSocket(url);
+const connect = async (url: string, headers?: Record<string, string>) => {
+  const socket = headers ? new WebSocket(url, { headers }) : new WebSocket(url);
   const messages: Array<{ type: string; seq?: number; text?: string }> = [];
   socket.on("message", (data) => {
     messages.push(JSON.parse(data.toString()));
@@ -194,7 +192,10 @@ describe("WebSocketHub integration", () => {
       undefined,
       new Set(["https://web.example"]),
     );
-    const client = await connect(fixture.url, "https://web.example");
+    const client = await connect(fixture.url, {
+      Origin: "https://web.example",
+      "X-Client-Test": "accepted",
+    });
 
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });

@@ -133,21 +133,29 @@ const parseMatchMessage = (message: string): MatchMessage | undefined => {
   return undefined;
 };
 
-const validateConnectionQuery = (request: IncomingMessage) => {
-  const url = new URL(request.url ?? "/", "http://localhost");
+const validateConnectionQuery = (
+  request: IncomingMessage,
+):
+  | { valid: true; matchId: string; since: number }
+  | { valid: false; reason: string } => {
+  let url: URL;
+  try {
+    url = new URL(request.url ?? "/", "http://localhost");
+  } catch {
+    return { valid: false, reason: "invalid_request_url" };
+  }
   const matchId = url.searchParams.get("matchId");
   const rawSince = url.searchParams.get("since") ?? "0";
-  if (
-    url.pathname !== "/ws" ||
-    !matchId ||
-    matchId.length > 100 ||
-    !/^\d+$/.test(rawSince)
-  ) {
-    return undefined;
-  }
+  if (url.pathname !== "/ws")
+    return { valid: false, reason: `unexpected_path:${url.pathname}` };
+  if (!matchId) return { valid: false, reason: "missing_match_id" };
+  if (matchId.length > 100)
+    return { valid: false, reason: "match_id_too_long" };
+  if (!/^\d+$/.test(rawSince)) return { valid: false, reason: "invalid_since" };
   const since = Number(rawSince);
-  if (!Number.isSafeInteger(since)) return undefined;
-  return { matchId, since };
+  if (!Number.isSafeInteger(since))
+    return { valid: false, reason: "since_out_of_range" };
+  return { valid: true, matchId, since };
 };
 
 export class WebSocketHub {
@@ -193,12 +201,29 @@ export class WebSocketHub {
       socket.on("pong", () => {
         client.alive = true;
       });
-      socket.on("close", () => this.removeClient(matchId, client));
+      socket.on("close", (code, reason) => {
+        console.info("WebSocket client closed", {
+          matchId,
+          code,
+          reason: reason.toString(),
+        });
+        this.removeClient(matchId, client);
+      });
       socket.on("error", (error) => {
         console.error("WebSocket client error", error);
         this.removeClient(matchId, client);
       });
       void this.replay(matchId, client);
+    });
+    this.server.on("wsClientError", (error, socket, request) => {
+      console.warn("Rejected WebSocket handshake", {
+        reason: error.message,
+        origin: request.headers.origin ?? null,
+        path: request.url ?? null,
+      });
+      const response =
+        request.method === "GET" ? "400 Bad Request" : "405 Method Not Allowed";
+      socket.end(`HTTP/1.1 ${response}\r\nConnection: close\r\n\r\n`);
     });
   }
 
@@ -220,17 +245,36 @@ export class WebSocketHub {
     await this.subscriber.psubscribe("match:*");
     httpServer.on("upgrade", (request, socket, head) => {
       if (!isOriginAllowed(request.headers.origin, this.allowedOrigins)) {
+        console.warn("Rejected WebSocket upgrade", {
+          reason: "origin_not_allowed",
+          origin: request.headers.origin ?? null,
+          path: request.url ?? null,
+        });
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
       }
-      const query = validateConnectionQuery(request);
-      if (!query) {
+      const validation = validateConnectionQuery(request);
+      if (!validation.valid) {
+        console.warn("Rejected WebSocket upgrade", {
+          reason: validation.reason,
+          origin: request.headers.origin ?? null,
+          path: request.url ?? null,
+        });
         socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
         socket.destroy();
         return;
       }
+      const query = {
+        matchId: validation.matchId,
+        since: validation.since,
+      };
       this.server.handleUpgrade(request, socket, head, (webSocket) => {
+        console.info("Accepted WebSocket upgrade", {
+          origin: request.headers.origin ?? null,
+          matchId: query.matchId,
+          since: query.since,
+        });
         this.connectionQueries.set(webSocket, query);
         this.server.emit("connection", webSocket, request);
       });

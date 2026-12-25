@@ -195,16 +195,27 @@ export const useMatchSocket = (matchId: string | null) => {
         }
         setEvents((current) => [event, ...current].slice(0, 80));
       };
-      connection.onclose = () => {
+      connection.onclose = (event) => {
         if (socket !== connection) return;
         if (stableTimer) clearTimeout(stableTimer);
         stableTimer = undefined;
         if (!stopped) {
+          console.warn("Match WebSocket closed", {
+            url: connection.url,
+            code: event.code,
+            reason: event.reason,
+            wasClean: event.wasClean,
+          });
           setStatus(navigator.onLine ? "reconnecting" : "offline");
           scheduleReconnect();
         }
       };
-      connection.onerror = () => connection.close();
+      connection.onerror = () => {
+        console.error("Match WebSocket connection error", {
+          url: connection.url,
+        });
+        connection.close();
+      };
     };
 
     const scheduleReconnect = () => {
