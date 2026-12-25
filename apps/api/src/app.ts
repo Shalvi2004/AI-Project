@@ -1,6 +1,10 @@
 import express from "express";
 import { createAuthRouter, type AuthRepository } from "./auth.js";
-import { createMatchesRouter, type SimulationController } from "./matches.js";
+import {
+  createMatchesRouter,
+  type ChatDependencies,
+  type SimulationController,
+} from "./matches.js";
 import type { MatchRepository } from "./match-repository.js";
 import type { PredictionRepository } from "./prediction-repository.js";
 
@@ -10,6 +14,7 @@ export const createApp = (options: {
   predictionRepository: PredictionRepository;
   jwtSecret: string;
   simulator?: SimulationController;
+  chat: ChatDependencies;
 }) => {
   const app = express();
 
@@ -31,6 +36,8 @@ export const createApp = (options: {
       options.predictionRepository,
       options.jwtSecret,
       options.simulator,
+      undefined,
+      options.chat,
     ),
   );
 

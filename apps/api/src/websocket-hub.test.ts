@@ -109,6 +109,21 @@ class MemoryRedisSubscriber {
       JSON.stringify({ type: "leaderboard" }),
     );
   }
+
+  publishChat(message: {
+    id: string;
+    match_id: string;
+    user_id: string;
+    name: string;
+    text: string;
+    created_at: string;
+  }) {
+    this.listener?.(
+      "match:*",
+      "match:demo",
+      JSON.stringify({ type: "chat", ...message }),
+    );
+  }
 }
 
 const startHub = async (
@@ -130,7 +145,7 @@ const startHub = async (
 
 const connect = async (url: string) => {
   const socket = new WebSocket(url);
-  const messages: Array<{ type: string; seq: number }> = [];
+  const messages: Array<{ type: string; seq?: number; text?: string }> = [];
   socket.on("message", (data) => {
     messages.push(JSON.parse(data.toString()));
   });
@@ -244,6 +259,28 @@ describe("WebSocketHub integration", () => {
     fixture.subscriber.publishLeaderboard();
     await waitFor(() => client.messages.length === 1);
     expect(client.messages[0]).toEqual({ type: "leaderboard" });
+
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
+  });
+
+  it("broadcasts chat messages to connected match clients", async () => {
+    const repository = new MemoryMatchRepository();
+    const fixture = await startHub(repository);
+    const client = await connect(fixture.url);
+
+    fixture.subscriber.publishChat({
+      id: "chat-1",
+      match_id: "demo",
+      user_id: "fan-1",
+      name: "Match Fan",
+      text: "Great shot!",
+      created_at: "2026-01-01T00:00:00.000Z",
+    });
+    await waitFor(() => client.messages.length === 1);
+    expect(client.messages[0]).toMatchObject({
+      type: "chat",
+      text: "Great shot!",
+    });
 
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });

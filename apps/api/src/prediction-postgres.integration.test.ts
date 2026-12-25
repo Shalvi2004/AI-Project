@@ -8,6 +8,8 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
 import { PostgresAuthRepository } from "./auth-repository.js";
+import { PostgresChatRepository } from "./chat-repository.js";
+import { MockProvider } from "./llm-provider.js";
 import { PostgresMatchRepository } from "./match-repository.js";
 import { PostgresPredictionRepository } from "./prediction-repository.js";
 
@@ -75,6 +77,12 @@ describe.skipIf(!databaseUrl)("Postgres prediction integration", () => {
       matchRepository: new PostgresMatchRepository(pool),
       predictionRepository,
       jwtSecret,
+      chat: {
+        repository: new PostgresChatRepository(pool),
+        rateLimiter: { consume: async () => ({ allowed: true }) },
+        provider: new MockProvider(),
+        publisher: { publish: async () => 1 },
+      },
     });
   });
 

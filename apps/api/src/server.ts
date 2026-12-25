@@ -3,6 +3,10 @@ import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { createApp } from "./app.js";
 import { PostgresAuthRepository } from "./auth-repository.js";
+import { CHAT_MODERATION_TIMEOUT_MS } from "./chat-moderation.js";
+import { PostgresChatRepository } from "./chat-repository.js";
+import { RedisSlidingWindowRateLimiter } from "./chat-rate-limiter.js";
+import { createLLMProvider } from "./llm-provider.js";
 import {
   BallSimulator,
   DEFAULT_SIMULATION_INTERVAL_MS,
@@ -18,6 +22,9 @@ const jwtSecret = process.env.JWT_SECRET;
 const redisUrl = process.env.REDIS_URL;
 const simulationIntervalMs = Number(
   process.env.SIMULATION_INTERVAL_MS ?? DEFAULT_SIMULATION_INTERVAL_MS,
+);
+const llmTimeoutMs = Number(
+  process.env.LLM_TIMEOUT_MS ?? CHAT_MODERATION_TIMEOUT_MS,
 );
 
 if (!process.env.DATABASE_URL) {
@@ -38,12 +45,16 @@ if (
     `SIMULATION_INTERVAL_MS must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS}`,
   );
 }
+if (!Number.isSafeInteger(llmTimeoutMs) || llmTimeoutMs < 1) {
+  throw new Error("LLM_TIMEOUT_MS must be a positive integer");
+}
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const redisPublisher = new Redis(redisUrl);
 const redisSubscriber = redisPublisher.duplicate();
 const matchRepository = new PostgresMatchRepository(pool);
 const predictionRepository = new PostgresPredictionRepository(pool);
+const chatRepository = new PostgresChatRepository(pool);
 const simulator = new BallSimulator(
   matchRepository,
   redisPublisher,
@@ -59,6 +70,13 @@ const app = createApp({
   predictionRepository,
   jwtSecret,
   simulator,
+  chat: {
+    repository: chatRepository,
+    rateLimiter: new RedisSlidingWindowRateLimiter(redisPublisher),
+    provider: createLLMProvider(),
+    publisher: redisPublisher,
+    moderationTimeoutMs: llmTimeoutMs,
+  },
 });
 const server = createServer(app);
 

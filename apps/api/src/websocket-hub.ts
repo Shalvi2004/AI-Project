@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
+import type { ChatMessageRecord } from "./chat-repository.js";
 import type { MatchRepository } from "./match-repository.js";
 import type { ScorecardBall } from "./scorecard-service.js";
 
@@ -20,7 +21,12 @@ interface LeaderboardMessage {
   type: "leaderboard";
 }
 
-type MatchMessage = BallMessage | LeaderboardMessage;
+interface ChatMessage extends Omit<ChatMessageRecord, "created_at"> {
+  type: "chat";
+  created_at: string;
+}
+
+type MatchMessage = BallMessage | ChatMessage | LeaderboardMessage;
 
 interface LocalClient {
   socket: WebSocket;
@@ -34,6 +40,26 @@ interface LocalClient {
 const parseMatchMessage = (message: string): MatchMessage | undefined => {
   try {
     const parsed: unknown = JSON.parse(message);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "chat" &&
+      "id" in parsed &&
+      typeof parsed.id === "string" &&
+      "match_id" in parsed &&
+      typeof parsed.match_id === "string" &&
+      "user_id" in parsed &&
+      typeof parsed.user_id === "string" &&
+      "name" in parsed &&
+      typeof parsed.name === "string" &&
+      "text" in parsed &&
+      typeof parsed.text === "string" &&
+      "created_at" in parsed &&
+      typeof parsed.created_at === "string"
+    ) {
+      return parsed as ChatMessage;
+    }
     if (
       typeof parsed === "object" &&
       parsed !== null &&
@@ -133,7 +159,11 @@ export class WebSocketHub {
       const event = parseMatchMessage(message);
       if (!matchId || !event) return;
       if (event.type === "ball") this.broadcast(matchId, event);
-      else this.broadcastLeaderboard(matchId, event);
+      else if (event.type === "leaderboard") {
+        this.broadcastLeaderboard(matchId, event);
+      } else {
+        this.broadcastChat(matchId, event);
+      }
     });
     await this.subscriber.psubscribe("match:*");
     httpServer.on("upgrade", (request, socket, head) => {
@@ -220,6 +250,20 @@ export class WebSocketHub {
             "Failed to send leaderboard to WebSocket client",
             error,
           );
+          client.socket.terminate();
+        }
+      });
+    }
+  }
+
+  private broadcastChat(matchId: string, message: ChatMessage): void {
+    const clients = this.clients.get(matchId);
+    if (!clients) return;
+    for (const client of clients) {
+      if (client.socket.readyState !== WebSocket.OPEN) continue;
+      client.socket.send(JSON.stringify(message), (error?: Error) => {
+        if (error) {
+          console.error("Failed to send chat to WebSocket client", error);
           client.socket.terminate();
         }
       });

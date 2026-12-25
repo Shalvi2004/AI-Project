@@ -2,6 +2,10 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
 import { createApp } from "./app.js";
+import type { ChatMessageRecord, ChatRepository } from "./chat-repository.js";
+import type { ChatRateLimiter } from "./chat-rate-limiter.js";
+import { MockProvider } from "./llm-provider.js";
+import type { ChatDependencies } from "./matches.js";
 import type { MatchRecord, MatchRepository } from "./match-repository.js";
 import {
   PredictionConflictError,
@@ -123,8 +127,48 @@ class MemoryPredictionRepository implements PredictionRepository {
   }
 }
 
+class MemoryChatRepository implements ChatRepository {
+  readonly messages: ChatMessageRecord[] = [];
+
+  async createMessage(input: {
+    match_id: string;
+    user_id: string;
+    text: string;
+  }) {
+    const message: ChatMessageRecord = {
+      ...input,
+      id: `chat-${this.messages.length + 1}`,
+      name: "Match Fan",
+      created_at: new Date("2026-01-01T00:00:00Z"),
+    };
+    this.messages.push(message);
+    return message;
+  }
+
+  async listMessages(matchId: string, limit: number) {
+    return this.messages
+      .filter((message) => message.match_id === matchId)
+      .slice(-limit);
+  }
+}
+
+class MemoryChatRateLimiter implements ChatRateLimiter {
+  private readonly counts = new Map<string, number>();
+
+  async consume(userId: string) {
+    const count = this.counts.get(userId) ?? 0;
+    this.counts.set(userId, count + 1);
+    return count < 5
+      ? { allowed: true }
+      : { allowed: false, retryAfterSeconds: 8 };
+  }
+}
+
 const jwtSecret = "contract-test-secret-at-least-32-characters";
-const app = (predictionRepository = new MemoryPredictionRepository()) =>
+const app = (
+  predictionRepository = new MemoryPredictionRepository(),
+  chatOverrides: Partial<ChatDependencies> = {},
+) =>
   createApp({
     authRepository: {
       findUserByEmail: async () => undefined,
@@ -140,6 +184,13 @@ const app = (predictionRepository = new MemoryPredictionRepository()) =>
       stop: async () => ({ is_running: false, interval_ms: 3000 }),
       setSpeed: async (interval_ms) => ({ is_running: true, interval_ms }),
     },
+    chat: {
+      repository: new MemoryChatRepository(),
+      rateLimiter: new MemoryChatRateLimiter(),
+      provider: new MockProvider(),
+      publisher: { publish: async () => 1 },
+      ...chatOverrides,
+    },
   });
 
 describe("match read routes", () => {
@@ -148,6 +199,150 @@ describe("match read routes", () => {
 
     expect(response.body.matches).toHaveLength(1);
     expect(response.body.matches[0].id).toBe("demo");
+  });
+
+  describe("match chat routes", () => {
+    const token = jwt.sign(
+      { email: "fan@example.com", role: "fan" },
+      jwtSecret,
+      { subject: "fan-id", issuer: "krikbuzz-live" },
+    );
+
+    it("moderates, stores, broadcasts, and returns allowed chat messages", async () => {
+      const repository = new MemoryChatRepository();
+      const published: string[] = [];
+      const api = app(new MemoryPredictionRepository(), {
+        repository,
+        publisher: {
+          publish: async (_channel, message) => published.push(message),
+        },
+      });
+
+      const response = await request(api)
+        .post("/api/matches/demo/chat")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ text: "Great shot!" })
+        .expect(201);
+
+      expect(response.body.message).toMatchObject({
+        type: "chat",
+        match_id: "demo",
+        user_id: "fan-id",
+        name: "Match Fan",
+        text: "Great shot!",
+      });
+      expect(repository.messages).toHaveLength(1);
+      expect(JSON.parse(published[0])).toEqual(response.body.message);
+      await request(api)
+        .get("/api/matches/demo/chat")
+        .expect(200)
+        .expect((history) => {
+          expect(history.body.messages).toHaveLength(1);
+          expect(history.body.messages[0].text).toBe("Great shot!");
+        });
+    });
+
+    it("rejects abusive keyword and LLM classifications without storing or broadcasting", async () => {
+      const keywordRepository = new MemoryChatRepository();
+      const keywordPublished: string[] = [];
+      const keywordApi = app(new MemoryPredictionRepository(), {
+        repository: keywordRepository,
+        publisher: {
+          publish: async (_channel, message) => keywordPublished.push(message),
+        },
+      });
+      await request(keywordApi)
+        .post("/api/matches/demo/chat")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ text: "You are an idiot" })
+        .expect(422);
+      expect(keywordRepository.messages).toHaveLength(0);
+      expect(keywordPublished).toHaveLength(0);
+
+      const llmRepository = new MemoryChatRepository();
+      const llmPublished: string[] = [];
+      const llmApi = app(new MemoryPredictionRepository(), {
+        repository: llmRepository,
+        provider: new MockProvider(
+          '{"abusive":true,"reason":"Harassment is not allowed."}',
+        ),
+        publisher: {
+          publish: async (_channel, message) => llmPublished.push(message),
+        },
+      });
+      await request(llmApi)
+        .post("/api/matches/demo/chat")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ text: "A normal-looking message" })
+        .expect(422);
+      expect(llmRepository.messages).toHaveLength(0);
+      expect(llmPublished).toHaveLength(0);
+    });
+
+    it("blocks obvious abuse even when the mock provider is timed out or malformed", async () => {
+      const failureProviders = [
+        new MockProvider(undefined, 50),
+        new MockProvider("not valid JSON"),
+      ];
+
+      for (const provider of failureProviders) {
+        const repository = new MemoryChatRepository();
+        const published: string[] = [];
+        const api = app(new MemoryPredictionRepository(), {
+          repository,
+          provider,
+          moderationTimeoutMs: 5,
+          publisher: {
+            publish: async (_channel, message) => published.push(message),
+          },
+        });
+
+        await request(api)
+          .post("/api/matches/demo/chat")
+          .set("Authorization", `Bearer ${token}`)
+          .send({ text: "You are a fucking idiot" })
+          .expect(422);
+        expect(repository.messages).toHaveLength(0);
+        expect(published).toHaveLength(0);
+      }
+    });
+
+    it("rate-limits after five messages and returns Retry-After", async () => {
+      const repository = new MemoryChatRepository();
+      const api = app(new MemoryPredictionRepository(), { repository });
+      const submit = () =>
+        request(api)
+          .post("/api/matches/demo/chat")
+          .set("Authorization", `Bearer ${token}`)
+          .send({ text: "Go team!" });
+
+      for (let index = 0; index < 5; index += 1) {
+        await submit().expect(201);
+      }
+      const limited = await submit().expect(429);
+
+      expect(limited.headers["retry-after"]).toBe("8");
+      expect(repository.messages).toHaveLength(5);
+    });
+
+    it("uses the keyword fallback when LLM moderation times out", async () => {
+      const repository = new MemoryChatRepository();
+      const api = app(new MemoryPredictionRepository(), {
+        repository,
+        provider: new MockProvider(undefined, 50),
+        moderationTimeoutMs: 5,
+      });
+      const response = await request(api)
+        .post("/api/matches/demo/chat")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ text: "A clean message during an LLM outage" })
+        .expect(201);
+
+      expect(response.body.message.text).toBe(
+        "A clean message during an LLM outage",
+      );
+      expect(repository.messages).toHaveLength(1);
+    });
   });
 
   it("returns balls after the requested sequence in order", async () => {

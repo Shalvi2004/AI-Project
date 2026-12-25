@@ -95,6 +95,20 @@ adjacent bucket, and 0 otherwise.
   simulated match cycle; the balls endpoint and WebSocket sequence retain the
   complete per-match history across cycles.
 
+## Match chat
+
+- `POST /api/matches/:id/chat` requires a bearer token and accepts
+  `{ "text": "..." }`. Messages are limited to five per user in a rolling
+  10-second window; excess requests return `429` with `Retry-After`.
+- Chat is prefiltered by keywords and then classified by the configured LLM
+  provider. Abusive messages return `422` and are neither stored nor broadcast.
+  If moderation times out or fails, the keyword filter is used as the fallback.
+  Configure `LLM_PROVIDER` (`mock`, `gemini`, or `groq`), `LLM_API_KEY`,
+  `LLM_MODEL`, and `LLM_TIMEOUT_MS`; `mock` never makes an external API call.
+- `GET /api/matches/:id/chat` returns the latest 100 stored messages in
+  chronological order. Chat events are broadcast on `/ws` as
+  `{ "type": "chat", ... }`.
+
 ## Project layout
 
 - `apps/api` — Express API and API tests

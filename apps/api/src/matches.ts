@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireRole } from "./auth.js";
+import { moderateChatMessage } from "./chat-moderation.js";
+import type { ChatRepository } from "./chat-repository.js";
+import type { ChatRateLimiter } from "./chat-rate-limiter.js";
+import type { LLMProvider } from "./llm-provider.js";
 import type { MatchRepository } from "./match-repository.js";
 import {
   PredictionConflictError,
@@ -14,6 +18,18 @@ export interface SimulationController {
   setSpeed(
     intervalMs: number,
   ): Promise<{ is_running: boolean; interval_ms: number }>;
+}
+
+export interface ChatPublisher {
+  publish(channel: string, message: string): Promise<unknown>;
+}
+
+export interface ChatDependencies {
+  repository: ChatRepository;
+  rateLimiter: ChatRateLimiter;
+  provider: LLMProvider;
+  publisher: ChatPublisher;
+  moderationTimeoutMs?: number;
 }
 
 const sinceSchema = z
@@ -37,12 +53,17 @@ const predictionSchema = z.object({
   bucket: z.enum(["0-5", "6-10", "11+"]),
 });
 
+const chatSchema = z.object({
+  text: z.string().trim().min(1).max(1000),
+});
+
 export const createMatchesRouter = (
   repository: MatchRepository,
   predictionRepository: PredictionRepository,
   jwtSecret: string,
   simulator?: SimulationController,
   scorecardService = new ScorecardService(),
+  chat?: ChatDependencies,
 ) => {
   const router = Router();
 
@@ -195,6 +216,94 @@ export const createMatchesRouter = (
       response.json({
         leaderboard: await predictionRepository.getLeaderboard(match.id),
       });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    "/:id/chat",
+    authenticate(jwtSecret),
+    async (request, response, next) => {
+      const parsed = chatSchema.safeParse(request.body);
+      if (!parsed.success) {
+        response.status(400).json({ error: "Invalid chat message" });
+        return;
+      }
+      if (!chat) {
+        response.status(503).json({ error: "Chat is unavailable" });
+        return;
+      }
+      try {
+        const matchId = request.params.id;
+        if (typeof matchId !== "string") {
+          response.status(400).json({ error: "Invalid match id" });
+          return;
+        }
+        const match = await repository.getMatchById(matchId);
+        if (!match) {
+          response.status(404).json({ error: "Match not found" });
+          return;
+        }
+        const rateLimit = await chat.rateLimiter.consume(request.authUser!.id);
+        if (!rateLimit.allowed) {
+          response.set("Retry-After", String(rateLimit.retryAfterSeconds ?? 1));
+          response.status(429).json({ error: "Too many chat messages" });
+          return;
+        }
+
+        const moderation = await moderateChatMessage(
+          parsed.data.text,
+          chat.provider,
+          chat.moderationTimeoutMs,
+        );
+        if (moderation.abusive) {
+          response.status(422).json({
+            error: "Message rejected",
+            reason: moderation.reason || "Message violates chat guidelines.",
+          });
+          return;
+        }
+
+        const record = await chat.repository.createMessage({
+          match_id: match.id,
+          user_id: request.authUser!.id,
+          text: parsed.data.text,
+        });
+        const message = {
+          type: "chat" as const,
+          ...record,
+          created_at: record.created_at.toISOString(),
+        };
+        await chat.publisher.publish(
+          `match:${match.id}`,
+          JSON.stringify(message),
+        );
+        response.status(201).json({ message });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get("/:id/chat", async (request, response, next) => {
+    if (!chat) {
+      response.status(503).json({ error: "Chat is unavailable" });
+      return;
+    }
+    try {
+      const matchId = request.params.id;
+      if (typeof matchId !== "string") {
+        response.status(400).json({ error: "Invalid match id" });
+        return;
+      }
+      const match = await repository.getMatchById(matchId);
+      if (!match) {
+        response.status(404).json({ error: "Match not found" });
+        return;
+      }
+      const messages = await chat.repository.listMessages(match.id, 100);
+      response.json({ messages });
     } catch (error) {
       next(error);
     }

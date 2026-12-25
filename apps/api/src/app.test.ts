@@ -10,6 +10,7 @@ import {
   type StoredUser,
 } from "./auth.js";
 import { createApp } from "./app.js";
+import { MockProvider } from "./llm-provider.js";
 
 const jwtSecret = "contract-test-secret-at-least-32-characters";
 
@@ -64,6 +65,17 @@ const createTestApp = (repository = new MemoryAuthRepository()) =>
       scoreCompletedOver: async () => false,
     },
     jwtSecret,
+    chat: {
+      repository: {
+        createMessage: async () => {
+          throw new Error("Chat insertion is not configured in this test");
+        },
+        listMessages: async () => [],
+      },
+      rateLimiter: { consume: async () => ({ allowed: true }) },
+      provider: new MockProvider(),
+      publisher: { publish: async () => 1 },
+    },
   });
 
 describe("GET /api/health", () => {
