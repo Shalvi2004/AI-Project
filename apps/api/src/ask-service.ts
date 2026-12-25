@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateWithTimeout, verifyAnswerNumbers } from "./ai-utils.js";
+import { isLLMUnavailableError } from "./llm-request-coordinator.js";
 import type { LLMProvider } from "./llm-provider.js";
 import type { MatchRepository } from "./match-repository.js";
 import { ScorecardService, type ScorecardBall } from "./scorecard-service.js";
@@ -330,7 +331,9 @@ export class AskService {
         this.timeoutMs,
       );
     } catch (error) {
-      console.error("Match question selection failed", error);
+      if (!isLLMUnavailableError(error)) {
+        console.error("Match question selection failed", error);
+      }
       return UNANSWERABLE_MATCH_QUESTION;
     }
 

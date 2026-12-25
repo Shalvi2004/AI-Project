@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isLLMUnavailableError } from "./llm-request-coordinator.js";
 import type { LLMProvider } from "./llm-provider.js";
 
 const prohibitedTerms = [
@@ -41,7 +42,7 @@ const classifyWithTimeout = async (
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      provider.classify(text, controller.signal),
+      provider.classify(text, controller.signal, "moderation"),
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(() => {
           controller.abort();
@@ -71,7 +72,9 @@ export const moderateChatMessage = async (
     }
     return parsed.data;
   } catch (error) {
-    console.error("Chat moderation failed; using keyword filter", error);
+    if (!isLLMUnavailableError(error)) {
+      console.error("Chat moderation failed; using keyword filter", error);
+    }
     return keywordResult;
   }
 };

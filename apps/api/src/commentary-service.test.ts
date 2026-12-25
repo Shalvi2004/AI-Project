@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CommentaryService } from "./commentary-service.js";
 import type { LLMProvider } from "./llm-provider.js";
 import type {
@@ -23,6 +23,38 @@ const ball: ScorecardBall = {
 };
 
 describe("CommentaryService", () => {
+  it("uses templates for ordinary dots, singles, and non-notable runs", async () => {
+    const generated = vi.fn(async () => "Unexpected AI commentary");
+    const stored: string[] = [];
+    const service = new CommentaryService(
+      {
+        classify: async () => "",
+        generate: generated,
+      },
+      {
+        updateBallCommentary: async (_matchId, _seq, commentary) => {
+          stored.push(commentary);
+        },
+      },
+      { publish: async () => {} },
+    );
+
+    for (const [seq, runs] of [
+      [1, 0],
+      [2, 1],
+      [3, 2],
+    ]) {
+      await service.createForBall(
+        "demo",
+        { ...ball, seq, runs_bat: runs },
+        { innings: 1, runs: 12, wickets: 2, overs: "1.1" },
+      );
+    }
+
+    expect(generated).not.toHaveBeenCalled();
+    expect(stored).toEqual(["A dot ball.", "1 run taken.", "2 runs taken."]);
+  });
+
   it("sends only the structured ball and minimal state, then stores a template on invalid output", async () => {
     let submitted: unknown;
     let stored: string | undefined;

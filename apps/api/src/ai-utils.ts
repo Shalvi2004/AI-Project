@@ -1,4 +1,4 @@
-import type { LLMProvider } from "./llm-provider.js";
+import type { LLMProvider, LLMRequestPriority } from "./llm-provider.js";
 
 export const generateWithTimeout = async (
   provider: LLMProvider,
@@ -6,12 +6,19 @@ export const generateWithTimeout = async (
   input: string,
   timeoutMs: number,
   outputFormat: "json" | "text" = "json",
+  priority: LLMRequestPriority = "ask",
 ): Promise<string> => {
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      provider.generate(systemPrompt, input, controller.signal, outputFormat),
+      provider.generate(
+        systemPrompt,
+        input,
+        controller.signal,
+        outputFormat,
+        priority,
+      ),
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(() => {
           controller.abort();

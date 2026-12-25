@@ -1,11 +1,29 @@
+export type LLMRequestPriority = "moderation" | "ask" | "commentary";
+
 export interface LLMProvider {
-  classify(text: string, signal: AbortSignal): Promise<string>;
+  classify(
+    text: string,
+    signal: AbortSignal,
+    priority?: LLMRequestPriority,
+  ): Promise<string>;
   generate(
     systemPrompt: string,
     input: string,
     signal: AbortSignal,
     outputFormat?: "json" | "text",
+    priority?: LLMRequestPriority,
   ): Promise<string>;
+}
+
+export class LLMProviderError extends Error {
+  constructor(
+    readonly providerName: string,
+    readonly status: number,
+    readonly retryAfterMs?: number,
+  ) {
+    super(`${providerName} request failed (${status})`);
+    this.name = "LLMProviderError";
+  }
 }
 
 const MODERATION_INSTRUCTIONS =
@@ -18,7 +36,21 @@ const checkedFetch = async (
 ): Promise<globalThis.Response> => {
   const response = await fetch(input, init);
   if (!response.ok) {
-    throw new Error(`${providerName} request failed (${response.status})`);
+    const retryAfter = response.headers.get("Retry-After");
+    const retryAfterSeconds =
+      retryAfter === null ? Number.NaN : Number(retryAfter);
+    const retryAfterDate =
+      retryAfter !== null && !Number.isFinite(retryAfterSeconds)
+        ? Date.parse(retryAfter)
+        : Number.NaN;
+    const retryAfterMs = Number.isFinite(retryAfterSeconds)
+      ? retryAfterSeconds > 0
+        ? retryAfterSeconds * 1000
+        : undefined
+      : Number.isFinite(retryAfterDate) && retryAfterDate > Date.now()
+        ? retryAfterDate - Date.now()
+        : undefined;
+    throw new LLMProviderError(providerName, response.status, retryAfterMs);
   }
   return response;
 };
@@ -220,4 +252,10 @@ export const createLLMProvider = (
     return new GeminiProvider(apiKey, model || "gemini-3.8-flash");
   }
   return new GroqProvider(apiKey, model || "llama-3.3-70b-versatile");
+};
+
+export const createGroqFallbackProvider = (): LLMProvider | undefined => {
+  if ((process.env.LLM_PROVIDER ?? "mock") !== "gemini") return undefined;
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  return apiKey ? new GroqProvider(apiKey) : undefined;
 };

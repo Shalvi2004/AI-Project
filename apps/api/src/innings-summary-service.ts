@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateWithTimeout, verifyAnswerNumbers } from "./ai-utils.js";
+import { isLLMUnavailableError } from "./llm-request-coordinator.js";
 import type { LLMProvider } from "./llm-provider.js";
 import type {
   InningsSummaryRepository,
@@ -70,6 +71,8 @@ export class InningsSummaryService {
           summaryPrompt,
           JSON.stringify({ scorecard: innings }),
           this.timeoutMs,
+          "json",
+          "commentary",
         );
         const parsed = summarySchema.safeParse(JSON.parse(response));
         if (
@@ -86,10 +89,12 @@ export class InningsSummaryService {
           highlights = parsed.data.highlights.map((line) => line.trim());
         }
       } catch (error) {
-        console.error(
-          "Innings highlight generation failed; using templates",
-          error,
-        );
+        if (!isLLMUnavailableError(error)) {
+          console.error(
+            "Innings highlight generation failed; using templates",
+            error,
+          );
+        }
       }
 
       await this.repository.saveInningsSummary(matchId, {

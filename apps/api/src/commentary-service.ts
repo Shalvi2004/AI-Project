@@ -1,4 +1,5 @@
 import { generateWithTimeout } from "./ai-utils.js";
+import { isLLMUnavailableError } from "./llm-request-coordinator.js";
 import type { LLMProvider } from "./llm-provider.js";
 import type {
   CommentaryRepository,
@@ -28,6 +29,14 @@ const templateCommentary = (ball: ScorecardBall): string => {
     return `${ball.runs_bat} run${ball.runs_bat === 1 ? "" : "s"} taken.`;
   return "A dot ball.";
 };
+
+const isNotableBall = (ball: ScorecardBall): boolean =>
+  Boolean(ball.wicket_type) ||
+  ball.runs_bat === 4 ||
+  ball.runs_bat === 6 ||
+  Boolean(ball.extra_type) ||
+  ball.extra_runs > 0 ||
+  (ball.is_legal && ball.ball_in_over === 6);
 
 const oneShortLine = (response: string): string | undefined => {
   const line = response
@@ -59,19 +68,26 @@ export class CommentaryService {
     ball: ScorecardBall,
     state: CommentaryState,
   ): Promise<void> {
-    let text: string;
-    try {
-      const generated = await generateWithTimeout(
-        this.provider,
-        commentaryPrompt,
-        JSON.stringify({ ball, state }),
-        this.timeoutMs,
-        "text",
-      );
-      text = oneShortLine(generated) ?? templateCommentary(ball);
-    } catch (error) {
-      console.error("Ball commentary generation failed; using template", error);
-      text = templateCommentary(ball);
+    let text = templateCommentary(ball);
+    if (isNotableBall(ball)) {
+      try {
+        const generated = await generateWithTimeout(
+          this.provider,
+          commentaryPrompt,
+          JSON.stringify({ ball, state }),
+          this.timeoutMs,
+          "text",
+          "commentary",
+        );
+        text = oneShortLine(generated) ?? text;
+      } catch (error) {
+        if (!isLLMUnavailableError(error)) {
+          console.error(
+            "Ball commentary generation failed; using template",
+            error,
+          );
+        }
+      }
     }
 
     await this.repository.updateBallCommentary(matchId, ball.seq, text);

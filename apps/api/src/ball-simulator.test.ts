@@ -147,7 +147,7 @@ describe("BallSimulator", () => {
       { publish: async (_channel, message) => void published.push(message) },
       "demo",
       3000,
-      () => 0.4,
+      () => 0.8,
       undefined,
       commentary,
     );
