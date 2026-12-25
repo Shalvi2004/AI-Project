@@ -30,7 +30,11 @@ export interface NewBall {
 export interface MatchRepository {
   listMatches(): Promise<MatchRecord[]>;
   getMatchById(id: string): Promise<MatchRecord | undefined>;
-  getBalls(matchId: string, since: number): Promise<ScorecardBall[]>;
+  getBalls(
+    matchId: string,
+    since: number,
+    includeCommentary?: boolean,
+  ): Promise<ScorecardBall[]>;
   getCurrentCycleBalls(matchId: string): Promise<ScorecardBall[]>;
   appendBall(matchId: string, ball: NewBall): Promise<ScorecardBall>;
 }
@@ -107,10 +111,15 @@ export class PostgresMatchRepository
     return result.rows[0];
   }
 
-  async getBalls(matchId: string, since: number): Promise<ScorecardBall[]> {
+  async getBalls(
+    matchId: string,
+    since: number,
+    includeCommentary = false,
+  ): Promise<ScorecardBall[]> {
+    const commentaryColumn = includeCommentary ? ", commentary" : "";
     const result = await this.pool.query<BallRow>(
       `SELECT seq, innings, over, ball_in_over, batter, bowler, runs_bat,
-              extra_type, extra_runs, is_legal, wicket_type, player_out
+              extra_type, extra_runs, is_legal, wicket_type, player_out${commentaryColumn}
        FROM balls
        WHERE match_id = $1 AND seq > $2
        ORDER BY seq ASC`,

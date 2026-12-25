@@ -87,6 +87,25 @@ describe("PostgresMatchRepository.appendBall", () => {
   });
 });
 
+describe("PostgresMatchRepository.getBalls", () => {
+  it("includes persisted commentary only for WebSocket replay reads", async () => {
+    const statements: string[] = [];
+    const pool = {
+      query: async (sql: string) => {
+        statements.push(sql);
+        return { rows: [] };
+      },
+    } as unknown as Pool;
+    const repository = new PostgresMatchRepository(pool);
+
+    await repository.getBalls("demo", 10);
+    await repository.getBalls("demo", 10, true);
+
+    expect(statements[0]).not.toContain("commentary");
+    expect(statements[1]).toContain("player_out, commentary");
+  });
+});
+
 describe("PostgresMatchRepository AI persistence", () => {
   it("stores generated commentary and innings highlights as parameterized values", async () => {
     const statements: Array<{ sql: string; params?: unknown[] }> = [];

@@ -11,6 +11,7 @@ export interface ScorecardBall {
   is_legal: boolean;
   wicket_type: string | null;
   player_out: string | null;
+  commentary?: string | null;
 }
 
 export interface ScorecardMatch {

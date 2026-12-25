@@ -36,6 +36,7 @@ Web app: `http://localhost:5173`
 - `npm run dev` — start API and web development servers
 - `npm run build` — build all workspaces
 - `npm test` — run API tests
+- `npm run test:e2e` — run Playwright browser tests (install Chromium with `npx playwright install chromium` first)
 - `npm run lint` — lint the repository
 - `npm run loadtest` — make concurrent requests to the health endpoint
 - `npm run migrate:up --workspace @krikbuzz/api` — apply PostgreSQL migrations
@@ -126,10 +127,26 @@ adjacent bucket, and 0 otherwise.
   chronological order. Chat events are broadcast on `/ws` as
   `{ "type": "chat", ... }`.
 
+## Web app
+
+The mobile-first React app includes login and signup, live match listings,
+match centre, predictions, leaderboard, fan chat, match questions, and an
+admin-only simulator screen. Configure `VITE_API_URL` as the API origin and
+`VITE_WS_URL` as the WebSocket endpoint (including `/ws`). They default to
+`http://localhost:3000` and `ws://localhost:3000/ws` in development. Vite proxies
+API requests to the configured origin; the socket uses the configured URL and
+automatically upgrades to `wss://` on HTTPS pages. Live balls are replayed from
+the last received sequence after reconnecting, while connection, loading,
+empty, and retryable error states are shown in the interface.
+
+`npm run test:e2e` launches the web app and runs the Playwright signup, live
+score update, reconnect catch-up, and 360px viewport layout scenarios using
+isolated API and socket fixtures.
+
 ## Project layout
 
 - `apps/api` — Express API and API tests
-- `apps/web` — React + Vite frontend
+- `apps/web` — React + Vite frontend and Playwright browser tests
 - `infra` — local Docker Compose services
 - `scripts` — development utilities
 - `docs` — project documentation

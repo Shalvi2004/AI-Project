@@ -62,11 +62,17 @@ class MemoryMatchRepository implements MatchRepository {
     return id === match.id ? match : undefined;
   }
 
-  async getBalls(_matchId: string, since: number) {
+  async getBalls(_matchId: string, since: number, includeCommentary = false) {
     const snapshot = this.balls.filter((ball) => ball.seq > since);
     this.readStarted?.();
     await this.beforeRead?.();
-    return snapshot;
+    return includeCommentary
+      ? snapshot
+      : snapshot.map((ball) => {
+          const withoutCommentary = { ...ball };
+          delete withoutCommentary.commentary;
+          return withoutCommentary;
+        });
   }
 
   async getCurrentCycleBalls() {
@@ -227,6 +233,25 @@ describe("WebSocketHub integration", () => {
     expect(resumed.messages.map((message) => message.seq)).toEqual([4, 5]);
 
     await closeFixture(fixture.hub, fixture.server, [resumed.socket]);
+  });
+
+  it("includes saved commentary in replayed balls", async () => {
+    const repository = new MemoryMatchRepository();
+    repository.balls.push({
+      ...makeBall(1),
+      commentary: "A crisp boundary!",
+    });
+    const fixture = await startHub(repository);
+    const client = await connect(fixture.url);
+
+    await waitFor(() => client.messages.length === 1);
+    expect(client.messages[0]).toMatchObject({
+      type: "ball",
+      seq: 1,
+      commentary: "A crisp boundary!",
+    });
+
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });
 
   it("buffers a publish during DB replay and sends it once", async () => {

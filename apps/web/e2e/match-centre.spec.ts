@@ -1,0 +1,618 @@
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
+
+const match = {
+  id: "demo",
+  home_team: "India",
+  away_team: "Australia",
+  format: "T20",
+  status: "live",
+};
+
+const innings = (runs: number) => ({
+  innings: 1,
+  runs,
+  wickets: 2,
+  legal_balls: 58,
+  overs: "9.4",
+  run_rate: Number((runs / (58 / 6)).toFixed(2)),
+  batters: [],
+  current_batters: [],
+  bowlers: [],
+  current_bowler: null,
+  extras: { total: 0, wides: 0, no_balls: 0, byes: 0, leg_byes: 0, penalty: 0 },
+  fall_of_wickets: [],
+  innings_over: false,
+});
+
+const ball = (seq: number, runs: number) => ({
+  type: "ball",
+  seq,
+  innings: 1,
+  over: 9,
+  ball_in_over: seq,
+  batter: "Aarav Patel",
+  bowler: "Samir Khan",
+  runs_bat: runs,
+  extra_type: null,
+  extra_runs: 0,
+  is_legal: true,
+  wicket_type: null,
+  player_out: null,
+});
+
+const respond = async (route: Route, data: unknown, status = 200) =>
+  route.fulfill({
+    status,
+    contentType: "application/json",
+    body: JSON.stringify(data),
+  });
+
+const mockMatchApi = async (page: Page, scorecardRuns: () => number) => {
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/matches") {
+      await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/matches/demo/scorecard") {
+      await respond(route, {
+        match_id: "demo",
+        innings: [innings(scorecardRuns())],
+      });
+    } else if (url.pathname === "/api/matches/demo/leaderboard") {
+      await respond(route, { leaderboard: [] });
+    } else if (url.pathname === "/api/matches/demo/chat") {
+      await respond(route, { messages: [] });
+    } else if (url.pathname === "/api/matches/demo/predictions") {
+      await respond(route, { predictions: [] });
+    } else {
+      await respond(route, { error: "Not found" }, 404);
+    }
+  });
+};
+
+test("fans can create an account", async ({ page }) => {
+  await page.route("**/api/auth/signup", (route) =>
+    respond(
+      route,
+      {
+        token: "test-token",
+        user: {
+          id: "fan-1",
+          email: "asha@example.com",
+          name: "Asha",
+          role: "fan",
+        },
+      },
+      201,
+    ),
+  );
+  await page.route("**/api/matches", (route) =>
+    respond(route, { matches: [] }),
+  );
+
+  await page.goto("/signup");
+  await page.getByLabel("Your name").fill("Asha");
+  await page.getByLabel("Email address").fill("asha@example.com");
+  await page.getByLabel("Password").fill("matchday123");
+  await page.getByRole("button", { name: "Create account" }).click();
+
+  await expect(page.getByText("No matches just yet")).toBeVisible();
+  await expect(page.getByText("Asha")).toBeVisible();
+  await expect(page).toHaveURL("/");
+});
+
+test("the scoreboard refreshes when a live ball arrives", async ({ page }) => {
+  let scorecardRuns = 100;
+  let sendLiveBall: (() => void) | undefined;
+  await mockMatchApi(page, () => scorecardRuns);
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    sendLiveBall = () => {
+      scorecardRuns = 101;
+      socket.send(JSON.stringify(ball(1, 1)));
+    };
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".score-numbers strong")).toContainText("100/2");
+  expect(sendLiveBall).toBeDefined();
+  sendLiveBall?.();
+  await expect(page.locator(".score-numbers strong")).toContainText("101/2");
+  await expect(
+    page.getByText("Aarav Patel", { exact: true }).first(),
+  ).toBeVisible();
+});
+
+test("reconnect resumes from the last sequence and catches up", async ({
+  page,
+}) => {
+  await mockMatchApi(page, () => 101);
+  const requestedSince: string[] = [];
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    const url = new URL(socket.url());
+    const since = url.searchParams.get("since") ?? "";
+    requestedSince.push(since);
+    const timeout = setTimeout(() => {
+      if (since === "0") {
+        socket.send(JSON.stringify(ball(1, 1)));
+        setTimeout(() => {
+          void socket.close({ code: 1011, reason: "test reconnect" });
+        }, 100);
+      } else if (since === "1") {
+        const replayedBall = {
+          ...ball(2, 4),
+          commentary: "Replayed commentary is available.",
+        };
+        socket.send(JSON.stringify(replayedBall));
+        socket.send(JSON.stringify(replayedBall));
+      }
+    }, 120);
+    socket.onClose(() => clearTimeout(timeout));
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".connection-sequence")).toContainText(
+    "UP TO BALL 2",
+    {
+      timeout: 10_000,
+    },
+  );
+  expect(requestedSince).toContain("1");
+  await expect(page.locator(".ball-strip .ball-chip")).toHaveCount(2);
+  await expect(page.locator(".ball-strip .ball-chip").nth(0)).toHaveAttribute(
+    "title",
+    "Ball 1",
+  );
+  await expect(page.locator(".ball-strip .ball-chip").nth(1)).toHaveAttribute(
+    "title",
+    "Ball 2",
+  );
+  await expect(
+    page.getByText("Replayed commentary is available."),
+  ).toBeVisible();
+});
+
+test("match centre fits a 360px viewport without horizontal scrolling", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await mockMatchApi(page, () => 101);
+  await page.routeWebSocket("**/ws?*", () => {});
+
+  await page.goto("/match/demo");
+  await expect(
+    page.getByRole("heading", { name: "India vs Australia" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Mobile navigation" }),
+  ).toBeVisible();
+
+  const widths = await page.evaluate(() => ({
+    viewport: document.documentElement.clientWidth,
+    content: document.documentElement.scrollWidth,
+  }));
+  expect(widths.content).toBeLessThanOrEqual(widths.viewport);
+});
+
+test("match panels show loading, empty, and retryable error states", async ({
+  page,
+}) => {
+  let chatRecovered = false;
+  let leaderboardRecovered = false;
+  let predictionRecovered = false;
+  let askRequests = 0;
+
+  await page.addInitScript(() => {
+    localStorage.setItem("krikbuzz.token", "test-token");
+    localStorage.setItem(
+      "krikbuzz.user",
+      JSON.stringify({
+        id: "fan-1",
+        email: "asha@example.com",
+        name: "Asha",
+        role: "fan",
+      }),
+    );
+  });
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/matches") {
+      await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/matches/demo/scorecard") {
+      await respond(route, { match_id: "demo", innings: [innings(100)] });
+    } else if (url.pathname === "/api/matches/demo/leaderboard") {
+      if (!leaderboardRecovered) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await respond(route, { error: "Unavailable" }, 503);
+      } else {
+        await respond(route, { leaderboard: [] });
+      }
+    } else if (url.pathname === "/api/matches/demo/chat") {
+      if (!chatRecovered) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await respond(route, { error: "Unavailable" }, 503);
+      } else {
+        await respond(route, { messages: [] });
+      }
+    } else if (url.pathname === "/api/matches/demo/predictions") {
+      if (!predictionRecovered) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await respond(route, { error: "Unavailable" }, 503);
+      } else {
+        await respond(route, { predictions: [] });
+      }
+    } else if (url.pathname === "/api/matches/demo/ask") {
+      if (askRequests++ === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await respond(route, { error: "Unavailable" }, 503);
+      } else {
+        await respond(route, {
+          answer: "Aarav Patel has the best strike rate.",
+        });
+      }
+    } else {
+      await respond(route, { error: "Not found" }, 404);
+    }
+  });
+  await page.routeWebSocket("**/ws?*", () => {});
+
+  await page.goto("/match/demo");
+
+  const chat = page.locator(".chat-panel");
+  const leaderboard = page.locator(".leaderboard-panel");
+  const predictions = page.locator(".prediction-panel");
+  await expect(chat.locator(".skeleton-stack")).toBeVisible();
+  await expect(leaderboard.locator(".skeleton-stack")).toBeVisible();
+  await expect(predictions.locator(".skeleton-stack")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(
+    leaderboard.getByRole("button", { name: "Try again" }),
+  ).toBeVisible();
+  await expect(
+    predictions.getByRole("button", { name: "Try again" }),
+  ).toBeVisible();
+
+  chatRecovered = true;
+  leaderboardRecovered = true;
+  predictionRecovered = true;
+  await chat.getByRole("button", { name: "Try again" }).click();
+  await leaderboard.getByRole("button", { name: "Try again" }).click();
+  await predictions.getByRole("button", { name: "Try again" }).click();
+  await expect(
+    chat.getByText("Be the first to react to the match."),
+  ).toBeVisible();
+  await expect(
+    leaderboard.getByText("Every great run starts with one pick."),
+  ).toBeVisible();
+  await expect(
+    predictions.getByText("No pick yet. Choose a run range for the next over."),
+  ).toBeVisible();
+
+  await page.getByLabel("Ask the match a question").fill("Best strike rate?");
+  await page.getByRole("button", { name: "Ask question" }).click();
+  await expect(page.locator(".ask-response")).toContainText(
+    "Checking the scorecard",
+  );
+  const askError = page.locator(".ask-error");
+  await expect(
+    askError.getByRole("button", { name: "Try again" }),
+  ).toBeVisible();
+  await askError.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator(".ask-response")).toContainText(
+    "Aarav Patel has the best strike rate.",
+  );
+});
+
+test("the live feed can be manually retried after going offline", async ({
+  page,
+}) => {
+  let socketConnections = 0;
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    socketConnections += 1;
+    if (socketConnections > 1) {
+      socket.send(JSON.stringify(ball(1, 1)));
+    }
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".connection-banner")).toContainText(
+    "You’re on the live feed",
+  );
+  await page.context().setOffline(true);
+  await expect(page.locator(".connection-banner")).toContainText(
+    "You’re offline",
+  );
+  await page
+    .locator(".feed-list")
+    .getByRole("button", { name: "Try again" })
+    .click();
+  await page.context().setOffline(false);
+
+  await expect(page.locator(".connection-sequence")).toContainText(
+    "UP TO BALL 1",
+    { timeout: 10_000 },
+  );
+  expect(socketConnections).toBeGreaterThanOrEqual(2);
+});
+
+test("keyboard navigation exposes a visible focus indicator", async ({
+  page,
+}) => {
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", () => {});
+  await page.goto("/match/demo");
+
+  await page.keyboard.press("Tab");
+  const focus = await page.evaluate(() => {
+    const element = document.activeElement;
+    if (!(element instanceof HTMLElement)) return null;
+    const style = getComputedStyle(element);
+    return {
+      tag: element.tagName,
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+    };
+  });
+  expect(focus?.tag).toMatch(/^(A|BUTTON)$/);
+  expect(focus?.outlineStyle).not.toBe("none");
+  expect(focus?.outlineWidth).not.toBe("0px");
+});
+
+test("AI commentary fills in after each ball arrives", async ({ page }) => {
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    setTimeout(
+      () =>
+        socket.send(
+          JSON.stringify({ ...ball(1, 4), over: 0, ball_in_over: 1 }),
+        ),
+      100,
+    );
+    setTimeout(
+      () =>
+        socket.send(
+          JSON.stringify({
+            type: "commentary",
+            seq: 1,
+            text: "A crisp drive finds the boundary.",
+          }),
+        ),
+      400,
+    );
+    setTimeout(
+      () =>
+        socket.send(
+          JSON.stringify({ ...ball(2, 1), over: 0, ball_in_over: 2 }),
+        ),
+      550,
+    );
+    setTimeout(
+      () =>
+        socket.send(
+          JSON.stringify({
+            type: "commentary",
+            seq: 2,
+            text: "A quick single keeps the strike moving.",
+          }),
+        ),
+      850,
+    );
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".feed-item")).toHaveCount(1);
+  await expect(
+    page.locator(".feed-item").getByText("AI commentary is on the way"),
+  ).toBeVisible();
+  await expect(page.locator(".ai-commentary")).toHaveCount(1);
+  await expect(page.locator(".feed-item")).toHaveCount(2);
+  await expect(page.locator(".ai-commentary")).toHaveCount(2);
+  await expect(page.locator(".ai-commentary").nth(0)).toContainText(
+    "A crisp drive finds the boundary.",
+  );
+  await expect(page.locator(".ai-commentary").nth(1)).toContainText(
+    "A quick single keeps the strike moving.",
+  );
+});
+
+test("a prediction is shown as locked when its over starts", async ({
+  page,
+}) => {
+  const predictions: Array<{
+    id: string;
+    innings: number;
+    over: number;
+    bucket: "6-10";
+    points: null;
+  }> = [];
+  let sendFirstBall: (() => void) | undefined;
+  await page.addInitScript(() => {
+    localStorage.setItem("krikbuzz.token", "test-token");
+    localStorage.setItem(
+      "krikbuzz.user",
+      JSON.stringify({
+        id: "fan-1",
+        email: "asha@example.com",
+        name: "Asha",
+        role: "fan",
+      }),
+    );
+  });
+  await mockMatchApi(page, () => 0);
+  await page.route("**/api/matches/demo/scorecard", (route) =>
+    respond(route, {
+      match_id: "demo",
+      innings: [{ ...innings(0), legal_balls: 0, overs: "0.0" }],
+    }),
+  );
+  await page.route("**/api/matches/demo/predictions", async (route) => {
+    if (route.request().method() === "POST") {
+      const prediction = {
+        id: "pick-1",
+        innings: 1,
+        over: 0,
+        bucket: "6-10" as const,
+        points: null,
+      };
+      predictions.push(prediction);
+      await respond(route, { prediction }, 201);
+    } else {
+      await respond(route, { predictions });
+    }
+  });
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    sendFirstBall = () =>
+      socket.send(JSON.stringify({ ...ball(1, 1), over: 0, ball_in_over: 1 }));
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".prediction-countdown")).toContainText("OVER 1");
+  await page.getByRole("button", { name: "6-10 runs" }).click();
+  await page.getByRole("button", { name: "Lock in my pick" }).click();
+  await expect(page.locator(".pick-confirmation")).toContainText(
+    "Your pick is in",
+  );
+  expect(sendFirstBall).toBeDefined();
+  sendFirstBall?.();
+
+  const lockedPick = page.locator(".pick-locked");
+  await expect(lockedPick).toContainText(
+    "Over 1 started — your pick is locked",
+  );
+  await expect(lockedPick).toContainText("6-10 runs");
+  await expect(page.locator(".prediction-countdown")).toContainText("OVER 2");
+});
+
+test("fan chat messages appear in both open tabs", async ({ page }) => {
+  const context = page.context();
+  const secondTab = await context.newPage();
+  const sockets: WebSocketRoute[] = [];
+  const trackSocket = (socket: WebSocketRoute) => {
+    sockets.push(socket);
+    socket.onClose(() => {
+      const index = sockets.indexOf(socket);
+      if (index >= 0) sockets.splice(index, 1);
+    });
+  };
+  const message = {
+    id: "chat-1",
+    match_id: "demo",
+    user_id: "fan-1",
+    name: "Asha",
+    text: "Across both tabs",
+    created_at: new Date().toISOString(),
+  };
+
+  await context.addInitScript(() => {
+    localStorage.setItem("krikbuzz.token", "test-token");
+    localStorage.setItem(
+      "krikbuzz.user",
+      JSON.stringify({
+        id: "fan-1",
+        email: "asha@example.com",
+        name: "Asha",
+        role: "fan",
+      }),
+    );
+  });
+  await context.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/matches") {
+      await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/matches/demo/scorecard") {
+      await respond(route, { match_id: "demo", innings: [innings(100)] });
+    } else if (url.pathname === "/api/matches/demo/leaderboard") {
+      await respond(route, { leaderboard: [] });
+    } else if (url.pathname === "/api/matches/demo/chat") {
+      if (route.request().method() === "POST") {
+        for (const socket of sockets) {
+          socket.send(JSON.stringify({ type: "chat", ...message }));
+        }
+        await respond(route, { message }, 201);
+      } else {
+        await respond(route, { messages: [] });
+      }
+    } else if (url.pathname === "/api/matches/demo/predictions") {
+      await respond(route, { predictions: [] });
+    } else {
+      await respond(route, { error: "Not found" }, 404);
+    }
+  });
+  await page.routeWebSocket("**/ws?*", trackSocket);
+  await secondTab.routeWebSocket("**/ws?*", trackSocket);
+
+  await Promise.all([page.goto("/match/demo"), secondTab.goto("/match/demo")]);
+  await expect.poll(() => sockets.length).toBe(2);
+  await page.getByLabel("Write a message to the fans").fill(message.text);
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  await expect(secondTab.getByText(message.text)).toBeVisible();
+  await expect(page.getByText(message.text)).toBeVisible();
+});
+
+test("a 20-second outage catches up every ball in sequence", async ({
+  page,
+}) => {
+  test.setTimeout(45_000);
+  const requestedSince: string[] = [];
+  const eventBall = (seq: number) => ({
+    ...ball(seq, seq % 4),
+    over: Math.floor((seq - 1) / 6),
+    ball_in_over: ((seq - 1) % 6) + 1,
+  });
+
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", (socket) => {
+    const since = new URL(socket.url()).searchParams.get("since") ?? "";
+    requestedSince.push(since);
+    if (since === "0") {
+      setTimeout(() => socket.send(JSON.stringify(eventBall(1))), 100);
+    } else if (since === "1") {
+      setTimeout(() => {
+        for (const seq of [2, 3, 4, 4, 5, 6, 7]) {
+          socket.send(JSON.stringify(eventBall(seq)));
+        }
+      }, 300);
+    }
+  });
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".ball-strip .ball-chip")).toHaveCount(1);
+  await page.evaluate(() => {
+    const banner = document.querySelector(".connection-banner");
+    if (!banner) throw new Error("Connection banner is missing");
+    const observer = new MutationObserver(() => {
+      if (banner.classList.contains("connection-reconnecting")) {
+        banner.dataset.sawReconnect = "true";
+      }
+    });
+    observer.observe(banner, { attributes: true, attributeFilter: ["class"] });
+  });
+  await page.context().setOffline(true);
+  await expect(page.locator(".connection-banner")).toContainText(
+    "You’re offline",
+  );
+  await page.waitForTimeout(20_000);
+  await page.context().setOffline(false);
+
+  await expect(page.locator(".connection-banner")).toHaveAttribute(
+    "data-saw-reconnect",
+    "true",
+  );
+  await expect(page.locator(".connection-sequence")).toContainText(
+    "UP TO BALL 7",
+    { timeout: 10_000 },
+  );
+  const ballTitles = await page
+    .locator(".ball-strip .ball-chip")
+    .evaluateAll((balls) => balls.map((item) => item.getAttribute("title")));
+  expect(ballTitles).toEqual(
+    Array.from({ length: 7 }, (_, index) => `Ball ${index + 1}`),
+  );
+  expect(requestedSince).toContain("1");
+});

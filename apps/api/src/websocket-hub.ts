@@ -250,7 +250,11 @@ export class WebSocketHub {
         client.socket.close(1008, "Unknown match");
         return;
       }
-      const balls = await this.repository.getBalls(matchId, client.lastSeq);
+      const balls = await this.repository.getBalls(
+        matchId,
+        client.lastSeq,
+        true,
+      );
       for (const ball of balls.sort((left, right) => left.seq - right.seq)) {
         this.sendBall(client, { type: "ball", ...ball });
       }
