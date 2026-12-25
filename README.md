@@ -119,8 +119,9 @@ adjacent bucket, and 0 otherwise.
 - Chat is prefiltered by keywords and then classified by the configured LLM
   provider. Abusive messages return `422` and are neither stored nor broadcast.
   If moderation times out or fails, the keyword filter is used as the fallback.
-  Configure `LLM_PROVIDER` (`mock`, `gemini`, or `groq`), `LLM_API_KEY`,
-  `LLM_MODEL`, and `LLM_TIMEOUT_MS`; `mock` never makes an external API call.
+  Configure `LLM_PROVIDER` (`mock`, `gemini`, or `groq`), the matching
+  `GEMINI_API_KEY` or `GROQ_API_KEY` (or shared `LLM_API_KEY`), `LLM_MODEL`,
+  and `LLM_TIMEOUT_MS`; `mock` never makes an external API call.
 - `GET /api/matches/:id/chat` returns the latest 100 stored messages in
   chronological order. Chat events are broadcast on `/ws` as
   `{ "type": "chat", ... }`.

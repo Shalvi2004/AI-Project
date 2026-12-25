@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { BallSimulator, type BallPublisher } from "./ball-simulator.js";
 import { CommentaryService } from "./commentary-service.js";
+import { InningsSummaryService } from "./innings-summary-service.js";
 import { MockProvider } from "./llm-provider.js";
 import type {
+  InningsSummaryRecord,
+  InningsSummaryRepository,
   MatchRecord,
   MatchRepository,
   NewBall,
@@ -238,6 +241,89 @@ describe("BallSimulator", () => {
         ball_in_over: 1,
       });
       expect(publishCount).toBe(1);
+    } finally {
+      await simulator.close();
+    }
+  });
+
+  it("summarizes and broadcasts an innings when its final ball is reached", async () => {
+    const repository = new MemoryMatchRepository();
+    repository.balls.push(
+      ...Array.from({ length: 120 }, (_, index) => ({
+        seq: index + 1,
+        innings: 1,
+        over: Math.floor(index / 6),
+        ball_in_over: (index % 6) + 1,
+        batter: "Batter",
+        bowler: "Bowler",
+        runs_bat: 0,
+        extra_type: null,
+        extra_runs: 0,
+        is_legal: true,
+        wicket_type: null,
+        player_out: null,
+      })),
+    );
+    const saved: InningsSummaryRecord[] = [];
+    const published: string[] = [];
+    let resolveSummary: () => void = () => undefined;
+    const summaryPublished = new Promise<void>((resolve) => {
+      resolveSummary = resolve;
+    });
+    const publisher: BallPublisher = {
+      publish: async (_channel, message) => {
+        published.push(message);
+        if (JSON.parse(message).type === "innings_summary") {
+          resolveSummary();
+        }
+      },
+    };
+    const summaryRepository: InningsSummaryRepository = {
+      saveInningsSummary: async (_matchId, summary) => {
+        saved.push(summary);
+      },
+    };
+    const summaryService = new InningsSummaryService(
+      new MockProvider(
+        JSON.stringify({
+          highlights: [
+            "The scheduled innings is complete.",
+            "Batting contributions are recorded.",
+            "Bowling figures are recorded.",
+          ],
+        }),
+      ),
+      summaryRepository,
+      publisher,
+    );
+    const simulator = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      3000,
+      () => 0.4,
+      undefined,
+      undefined,
+      summaryService,
+    );
+    await simulator.initialize();
+
+    try {
+      await simulator.tickNow();
+      await summaryPublished;
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({
+        innings: 1,
+        legal_balls: 120,
+        highlights: [
+          "The scheduled innings is complete.",
+          "Batting contributions are recorded.",
+          "Bowling figures are recorded.",
+        ],
+      });
+      expect(published.map((message) => JSON.parse(message).type)).toContain(
+        "innings_summary",
+      );
     } finally {
       await simulator.close();
     }

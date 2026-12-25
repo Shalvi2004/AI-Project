@@ -7,7 +7,7 @@ import { ScorecardService, type ScorecardBall } from "./scorecard-service.js";
 export const UNANSWERABLE_MATCH_QUESTION =
   "I can't answer that from this match's data.";
 
-const askTimeoutMs = 2000;
+const askTimeoutMs = 10_000;
 const scorecardService = new ScorecardService();
 
 export const statFunctionSchemas = {

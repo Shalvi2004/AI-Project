@@ -41,7 +41,7 @@ services:
       ADMIN_NAME: ${ADMIN_NAME:-Administrator}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-gemini-2.0-flash}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.8-flash}
       LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-2000}
     ports:
       - "3000:3000"

@@ -26,7 +26,7 @@ const checkedFetch = async (
 export class GeminiProvider implements LLMProvider {
   constructor(
     private readonly apiKey: string,
-    private readonly model = "gemini-2.0-flash",
+    private readonly model = "gemini-3.8-flash",
   ) {}
 
   async classify(text: string, signal: AbortSignal): Promise<string> {
@@ -206,12 +206,18 @@ export const createLLMProvider = (
   if (providerName !== "gemini" && providerName !== "groq") {
     throw new Error(`Unsupported LLM_PROVIDER: ${providerName}`);
   }
-  const apiKey = process.env.LLM_API_KEY?.trim();
+  const providerApiKey =
+    providerName === "gemini"
+      ? process.env.GEMINI_API_KEY?.trim()
+      : process.env.GROQ_API_KEY?.trim();
+  const apiKey = providerApiKey || process.env.LLM_API_KEY?.trim();
   if (!apiKey)
-    throw new Error("LLM_API_KEY is required for the selected provider");
+    throw new Error(
+      `${providerName.toUpperCase()}_API_KEY or LLM_API_KEY is required for the selected provider`,
+    );
   const model = process.env.LLM_MODEL?.trim();
   if (providerName === "gemini") {
-    return new GeminiProvider(apiKey, model || "gemini-2.0-flash");
+    return new GeminiProvider(apiKey, model || "gemini-3.8-flash");
   }
   return new GroqProvider(apiKey, model || "llama-3.3-70b-versatile");
 };
