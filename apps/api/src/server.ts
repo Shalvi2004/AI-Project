@@ -6,6 +6,7 @@ import { PostgresAuthRepository } from "./auth-repository.js";
 import { CHAT_MODERATION_TIMEOUT_MS } from "./chat-moderation.js";
 import { PostgresChatRepository } from "./chat-repository.js";
 import { RedisSlidingWindowRateLimiter } from "./chat-rate-limiter.js";
+import { createOriginAllowlist } from "./cors.js";
 import { createLLMProvider } from "./llm-provider.js";
 import { CommentaryService } from "./commentary-service.js";
 import { InningsSummaryService } from "./innings-summary-service.js";
@@ -78,7 +79,13 @@ const simulator = new BallSimulator(
   commentaryService,
   inningsSummaryService,
 );
-const websocketHub = new WebSocketHub(matchRepository, redisSubscriber);
+const allowedOrigins = createOriginAllowlist();
+const websocketHub = new WebSocketHub(
+  matchRepository,
+  redisSubscriber,
+  undefined,
+  allowedOrigins,
+);
 const app = createApp({
   authRepository: new PostgresAuthRepository(pool),
   matchRepository,
@@ -92,6 +99,7 @@ const app = createApp({
     publisher: redisPublisher,
     moderationTimeoutMs: llmTimeoutMs,
   },
+  allowedOrigins,
 });
 const server = createServer(app);
 

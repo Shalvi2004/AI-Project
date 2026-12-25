@@ -10,6 +10,7 @@ import {
   type StoredUser,
 } from "./auth.js";
 import { createApp } from "./app.js";
+import { createOriginAllowlist } from "./cors.js";
 import { MockProvider } from "./llm-provider.js";
 
 const jwtSecret = "contract-test-secret-at-least-32-characters";
@@ -44,7 +45,10 @@ class MemoryAuthRepository implements AuthRepository {
   }
 }
 
-const createTestApp = (repository = new MemoryAuthRepository()) =>
+const createTestApp = (
+  repository = new MemoryAuthRepository(),
+  allowedOrigins: ReadonlySet<string> = new Set(),
+) =>
   createApp({
     authRepository: repository,
     matchRepository: {
@@ -65,6 +69,7 @@ const createTestApp = (repository = new MemoryAuthRepository()) =>
       scoreCompletedOver: async () => false,
     },
     jwtSecret,
+    allowedOrigins,
     chat: {
       repository: {
         createMessage: async () => {
@@ -84,6 +89,60 @@ describe("GET /api/health", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: "ok" });
+  });
+});
+
+describe("CORS", () => {
+  const allowedOrigins = createOriginAllowlist(
+    "https://web.example, https://admin.example",
+    "production",
+  );
+  const app = createTestApp(undefined, allowedOrigins);
+
+  it("allows a configured origin", async () => {
+    const response = await request(app)
+      .get("/api/health")
+      .set("Origin", "https://web.example")
+      .expect(200);
+
+    expect(response.headers["access-control-allow-origin"]).toBe(
+      "https://web.example",
+    );
+  });
+
+  it("blocks an origin outside the allowlist", async () => {
+    await request(app)
+      .get("/api/health")
+      .set("Origin", "https://blocked.example")
+      .expect(403, { error: "Origin not allowed" });
+  });
+
+  it("handles preflight requests with the required headers", async () => {
+    const response = await request(app)
+      .options("/api/matches")
+      .set("Origin", "https://web.example")
+      .set("Access-Control-Request-Method", "POST")
+      .set("Access-Control-Request-Headers", "authorization, content-type")
+      .expect(204);
+
+    expect(response.headers["access-control-allow-origin"]).toBe(
+      "https://web.example",
+    );
+    expect(response.headers["access-control-allow-headers"]).toBe(
+      "Authorization, Content-Type",
+    );
+    expect(response.headers["access-control-allow-methods"]).toBe(
+      "GET, POST, OPTIONS",
+    );
+  });
+
+  it("allows localhost only in development", () => {
+    expect(
+      createOriginAllowlist("", "development").has("http://localhost:5173"),
+    ).toBe(true);
+    expect(
+      createOriginAllowlist("", "production").has("http://localhost:5173"),
+    ).toBe(false);
   });
 });
 

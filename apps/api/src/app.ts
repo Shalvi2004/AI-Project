@@ -1,4 +1,5 @@
 import express from "express";
+import { createCorsMiddleware, createOriginAllowlist } from "./cors.js";
 import { createAuthRouter, type AuthRepository } from "./auth.js";
 import {
   createMatchesRouter,
@@ -15,9 +16,13 @@ export const createApp = (options: {
   jwtSecret: string;
   simulator?: SimulationController;
   chat: ChatDependencies;
+  allowedOrigins?: ReadonlySet<string>;
 }) => {
   const app = express();
 
+  app.use(
+    createCorsMiddleware(options.allowedOrigins ?? createOriginAllowlist()),
+  );
   app.use(express.json());
 
   app.get("/api/health", (_request, response) => {

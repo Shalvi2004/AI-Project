@@ -139,9 +139,10 @@ class MemoryRedisSubscriber {
 const startHub = async (
   repository: MemoryMatchRepository,
   subscriber = new MemoryRedisSubscriber(),
+  allowedOrigins: ReadonlySet<string> = new Set(),
 ) => {
   const server = createServer();
-  const hub = new WebSocketHub(repository, subscriber, 60000);
+  const hub = new WebSocketHub(repository, subscriber, 60000, allowedOrigins);
   await hub.start(server);
   server.listen(0);
   await once(server, "listening");
@@ -153,8 +154,10 @@ const startHub = async (
   return { hub, server, subscriber, url };
 };
 
-const connect = async (url: string) => {
-  const socket = new WebSocket(url);
+const connect = async (url: string, origin?: string) => {
+  const socket = origin
+    ? new WebSocket(url, { headers: { Origin: origin } })
+    : new WebSocket(url);
   const messages: Array<{ type: string; seq?: number; text?: string }> = [];
   socket.on("message", (data) => {
     messages.push(JSON.parse(data.toString()));
@@ -185,6 +188,38 @@ const closeFixture = async (
 };
 
 describe("WebSocketHub integration", () => {
+  it("uses the configured origin allowlist for WebSocket upgrades", async () => {
+    const fixture = await startHub(
+      new MemoryMatchRepository(),
+      undefined,
+      new Set(["https://web.example"]),
+    );
+    const client = await connect(fixture.url, "https://web.example");
+
+    await closeFixture(fixture.hub, fixture.server, [client.socket]);
+  });
+
+  it("rejects WebSocket upgrades from blocked origins", async () => {
+    const fixture = await startHub(
+      new MemoryMatchRepository(),
+      undefined,
+      new Set(["https://web.example"]),
+    );
+    const client = new WebSocket(fixture.url, {
+      headers: { Origin: "https://blocked.example" },
+    });
+    const responseStatus = new Promise<number>((resolve, reject) => {
+      client.once("unexpected-response", (_request, response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      });
+      client.once("error", reject);
+    });
+
+    expect(await responseStatus).toBe(403);
+    await closeFixture(fixture.hub, fixture.server, []);
+  });
+
   it("delivers every published ball to 50 concurrent local clients", async () => {
     const repository = new MemoryMatchRepository();
     const fixture = await startHub(repository);

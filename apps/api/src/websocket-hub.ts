@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
+import { createOriginAllowlist, isOriginAllowed } from "./cors.js";
 import type { ChatMessageRecord } from "./chat-repository.js";
 import type { MatchRepository } from "./match-repository.js";
 import type { ScorecardBall } from "./scorecard-service.js";
@@ -156,6 +157,7 @@ export class WebSocketHub {
     WebSocket,
     { matchId: string; since: number }
   >();
+  private readonly allowedOrigins: ReadonlySet<string>;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private started = false;
 
@@ -163,7 +165,9 @@ export class WebSocketHub {
     private readonly repository: MatchRepository,
     private readonly subscriber: RedisSubscriber,
     private readonly heartbeatMs = 30000,
+    allowedOrigins = createOriginAllowlist(),
   ) {
+    this.allowedOrigins = allowedOrigins;
     this.server.on("connection", (socket) => {
       const query = this.connectionQueries.get(socket);
       if (!query) {
@@ -215,6 +219,11 @@ export class WebSocketHub {
     });
     await this.subscriber.psubscribe("match:*");
     httpServer.on("upgrade", (request, socket, head) => {
+      if (!isOriginAllowed(request.headers.origin, this.allowedOrigins)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
       const query = validateConnectionQuery(request);
       if (!query) {
         socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
