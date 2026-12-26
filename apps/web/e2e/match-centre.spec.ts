@@ -581,9 +581,11 @@ test("the live feed can be manually retried after going offline", async ({
   page,
 }) => {
   let socketConnections = 0;
+  let activeSocket: WebSocketRoute | undefined;
   await mockMatchApi(page, () => 100);
   await page.routeWebSocket("**/ws?*", (socket) => {
     socketConnections += 1;
+    activeSocket = socket;
     if (socketConnections > 1) {
       socket.send(JSON.stringify(ball(1, 1)));
     }
@@ -594,6 +596,7 @@ test("the live feed can be manually retried after going offline", async ({
     "You’re on the live feed",
   );
   await page.context().setOffline(true);
+  activeSocket?.close({ code: 1001, reason: "offline test" });
   await expect(page.locator(".connection-banner")).toContainText(
     "You’re offline",
   );
@@ -614,17 +617,137 @@ test("cached ball history stays readable and shows the offline update time", asy
   page,
 }) => {
   await mockMatchApi(page, () => 100, [ball(1, 4)]);
-  await page.routeWebSocket("**/ws?*", () => {});
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket("**/ws?*", (connection) => {
+    socket = connection;
+  });
+  await page.route("**/api/health", (route) =>
+    route.abort("internetdisconnected"),
+  );
 
   await page.goto("/match/demo");
   await expect(page.locator(".feed-item")).toContainText("Aarav Patel");
   await page.context().setOffline(true);
+  socket?.close({ code: 1001, reason: "offline test" });
+
+  const healthFailure = page.waitForEvent("requestfailed", (request) =>
+    new URL(request.url()).pathname.endsWith("/api/health"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await healthFailure;
 
   await expect(page.locator(".offline-banner")).toContainText(
     "Offline: showing the last known score",
   );
   await expect(page.locator(".offline-banner")).toContainText("Last updated");
   await expect(page.locator(".feed-item")).toContainText("Aarav Patel");
+});
+
+test("an open WebSocket suppresses the offline banner after an API network failure", async ({
+  page,
+}) => {
+  await mockMatchApi(page, () => 100);
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket("**/ws?*", (connection) => {
+    socket = connection;
+  });
+  await page.route("**/api/health", (route) =>
+    route.abort("internetdisconnected"),
+  );
+  await page.goto("/match/demo");
+  await expect(page.locator(".connection-banner")).toContainText(
+    "You’re on the live feed",
+  );
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+    window.dispatchEvent(new Event("offline"));
+  });
+  const healthFailure = page.waitForEvent("requestfailed", (request) =>
+    new URL(request.url()).pathname.endsWith("/api/health"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await healthFailure;
+  await expect(page.locator(".offline-banner")).toHaveCount(0);
+
+  socket?.close({ code: 1001, reason: "offline test" });
+  await expect(page.locator(".offline-banner")).toContainText(
+    "Offline: showing the last known score",
+  );
+});
+
+test("a successful health check clears the offline banner", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+  });
+  await mockMatchApi(page, () => 100);
+  let healthAvailable = false;
+  await page.route("**/api/health", async (route) => {
+    if (healthAvailable) {
+      await respond(route, { status: "ok" });
+    } else {
+      await route.abort("internetdisconnected");
+    }
+  });
+  await page.goto("/match/demo");
+  await page.waitForLoadState("networkidle");
+
+  const healthFailure = page.waitForEvent("requestfailed", (request) =>
+    new URL(request.url()).pathname.endsWith("/api/health"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await healthFailure;
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  await expect(page.locator(".offline-banner")).toContainText(
+    "Offline: showing the last known score",
+  );
+
+  healthAvailable = true;
+  const healthResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("/api/health"),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await healthResponse;
+  await expect(page.locator(".offline-banner")).toHaveCount(0);
+});
+
+test("HTTP API errors are not treated as network failures", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+  });
+  await mockMatchApi(page, () => 100);
+  await page.route("**/api/health", (route) =>
+    respond(route, { error: "Unavailable" }, 500),
+  );
+  await page.goto("/match/demo");
+
+  const healthResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("/api/health"),
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await healthResponse;
+  await expect(page.locator(".offline-banner")).toHaveCount(0);
 });
 
 test("keyboard navigation exposes a visible focus indicator", async ({
@@ -847,6 +970,7 @@ test("a 20-second outage catches up every ball in sequence", async ({
 }) => {
   test.setTimeout(45_000);
   const requestedSince: string[] = [];
+  let activeSocket: WebSocketRoute | undefined;
   const eventBall = (seq: number) => ({
     ...ball(seq, seq % 4),
     over: Math.floor((seq - 1) / 6),
@@ -855,6 +979,7 @@ test("a 20-second outage catches up every ball in sequence", async ({
 
   await mockMatchApi(page, () => 100);
   await page.routeWebSocket("**/ws?*", (socket) => {
+    activeSocket = socket;
     const since = new URL(socket.url()).searchParams.get("since") ?? "";
     requestedSince.push(since);
     if (since === "0") {
@@ -881,6 +1006,7 @@ test("a 20-second outage catches up every ball in sequence", async ({
     observer.observe(banner, { attributes: true, attributeFilter: ["class"] });
   });
   await page.context().setOffline(true);
+  activeSocket?.close({ code: 1001, reason: "offline test" });
   await expect(page.locator(".connection-banner")).toContainText(
     "You’re offline",
   );

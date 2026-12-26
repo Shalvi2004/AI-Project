@@ -117,6 +117,8 @@ const requestUrl = (path: string) =>
 
 const cacheUpdateKey = "krikbuzz.match-data-updated-at";
 const matchDataPath = /^\/api\/matches(?:\/[^/]+\/(?:scorecard|balls))?$/;
+const apiReachableEvent = "krikbuzz:api-reachable";
+const apiNetworkErrorEvent = "krikbuzz:api-network-error";
 
 const recordMatchDataUpdate = (path: string, response: Response) => {
   if (!matchDataPath.test(new URL(path, window.location.origin).pathname)) {
@@ -131,13 +133,6 @@ const recordMatchDataUpdate = (path: string, response: Response) => {
       : window.localStorage.getItem(cacheUpdateKey));
   if (!updatedAt) return;
   window.localStorage.setItem(cacheUpdateKey, updatedAt);
-  window.dispatchEvent(
-    new Event(
-      cachedAt
-        ? "krikbuzz:offline-cache-response"
-        : "krikbuzz:network-match-data",
-    ),
-  );
   window.dispatchEvent(
     new CustomEvent("krikbuzz:match-data-updated", {
       detail: updatedAt,
@@ -181,7 +176,16 @@ export const apiRequest = async <T>(
   }
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const response = await fetch(requestUrl(path), { ...options, headers });
+  let response: Response;
+  try {
+    response = await fetch(requestUrl(path), { ...options, headers });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      window.dispatchEvent(new Event(apiNetworkErrorEvent));
+    }
+    throw error;
+  }
+  window.dispatchEvent(new Event(apiReachableEvent));
   if (response.ok && (options.method ?? "GET").toUpperCase() === "GET") {
     recordMatchDataUpdate(path, response);
   }

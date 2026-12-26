@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { matchSocketUrl, type MatchEvent } from "./api.js";
 
 export type ConnectionStatus = "live" | "reconnecting" | "offline";
+const socketConnectivityEvent = "krikbuzz:websocket-connectivity";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -105,11 +106,17 @@ export const useMatchSocket = (matchId: string | null) => {
   const retry = useCallback(() => retryRef.current(), []);
 
   useEffect(() => {
+    const notifySocketConnectivity = (connected: boolean) => {
+      window.dispatchEvent(
+        new CustomEvent(socketConnectivityEvent, { detail: connected }),
+      );
+    };
     setEvents([]);
     setLastSeq(0);
     lastSeqRef.current = 0;
     if (!matchId) {
       setStatus("offline");
+      notifySocketConnectivity(false);
       return;
     }
 
@@ -125,6 +132,7 @@ export const useMatchSocket = (matchId: string | null) => {
       if (stopped) return;
       if (!navigator.onLine) {
         setStatus("offline");
+        notifySocketConnectivity(false);
         scheduleReconnect();
         return;
       }
@@ -138,6 +146,7 @@ export const useMatchSocket = (matchId: string | null) => {
       connection.onopen = () => {
         if (stopped) return;
         setStatus("live");
+        notifySocketConnectivity(true);
         stableTimer = setTimeout(() => {
           attempts = 0;
           stableTimer = undefined;
@@ -145,6 +154,7 @@ export const useMatchSocket = (matchId: string | null) => {
       };
       connection.onmessage = (message) => {
         if (stopped) return;
+        notifySocketConnectivity(true);
         let raw: unknown;
         try {
           raw = JSON.parse(String(message.data));
@@ -197,6 +207,7 @@ export const useMatchSocket = (matchId: string | null) => {
       };
       connection.onclose = (event) => {
         if (socket !== connection) return;
+        notifySocketConnectivity(false);
         if (stableTimer) clearTimeout(stableTimer);
         stableTimer = undefined;
         if (!stopped) {
@@ -214,6 +225,7 @@ export const useMatchSocket = (matchId: string | null) => {
         console.error("Match WebSocket connection error", {
           url: connection.url,
         });
+        notifySocketConnectivity(false);
         connection.close();
       };
     };
@@ -233,7 +245,13 @@ export const useMatchSocket = (matchId: string | null) => {
     };
 
     const handleOffline = () => {
+      if (socket?.readyState === WebSocket.OPEN) {
+        setStatus("live");
+        notifySocketConnectivity(true);
+        return;
+      }
       setStatus("offline");
+      notifySocketConnectivity(false);
       if (socket && socket.readyState !== WebSocket.CLOSED) socket.close();
     };
     const handleOnline = () => {
@@ -241,12 +259,18 @@ export const useMatchSocket = (matchId: string | null) => {
     };
     const retryNow = () => {
       if (stopped) return;
+      if (socket?.readyState === WebSocket.OPEN) {
+        setStatus("live");
+        notifySocketConnectivity(true);
+        return;
+      }
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = undefined;
       if (stableTimer) clearTimeout(stableTimer);
       stableTimer = undefined;
       if (socket && socket.readyState !== WebSocket.CLOSED) {
         socket.onclose = null;
+        notifySocketConnectivity(false);
         socket.close();
       }
       socket = undefined;
@@ -261,6 +285,7 @@ export const useMatchSocket = (matchId: string | null) => {
     return () => {
       stopped = true;
       retryRef.current = () => {};
+      notifySocketConnectivity(false);
       if (retryTimer) clearTimeout(retryTimer);
       if (stableTimer) clearTimeout(stableTimer);
       window.removeEventListener("offline", handleOffline);

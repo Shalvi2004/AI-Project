@@ -152,7 +152,10 @@ function LoadError({
 
 function App() {
   const [screen, setScreen] = useState<Screen>(routeFromLocation);
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [browserOnline, setBrowserOnline] = useState(() => navigator.onLine);
+  const [lastApiRequestFailed, setLastApiRequestFailed] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const isOffline = !browserOnline && !socketConnected && lastApiRequestFailed;
   const [lastDataUpdate, setLastDataUpdate] = useState<string | null>(() =>
     window.localStorage.getItem("krikbuzz.match-data-updated-at"),
   );
@@ -202,29 +205,51 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const updateOnlineStatus = () => setIsOffline(!navigator.onLine);
+    const updateOnlineStatus = () => setBrowserOnline(navigator.onLine);
     const updateDataTimestamp = (event: Event) => {
       const detail = (event as CustomEvent<string>).detail;
       if (detail) setLastDataUpdate(detail);
     };
-    const showCachedDataBanner = () => setIsOffline(true);
-    const showFreshData = () => setIsOffline(!navigator.onLine);
-    window.addEventListener("online", updateOnlineStatus);
+    const markApiReachable = () => setLastApiRequestFailed(false);
+    const markApiNetworkError = () => setLastApiRequestFailed(true);
+    const updateSocketConnectivity = (event: Event) => {
+      setSocketConnected((event as CustomEvent<boolean>).detail === true);
+    };
+    const checkApiHealth = () => {
+      void apiRequest<{ status: string }>("/api/health").catch(() => {});
+    };
+    const handleOnline = () => {
+      updateOnlineStatus();
+      checkApiHealth();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") checkApiHealth();
+    };
+    const healthCheckTimer = window.setInterval(checkApiHealth, 15_000);
+    window.addEventListener("online", handleOnline);
     window.addEventListener("offline", updateOnlineStatus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("krikbuzz:api-reachable", markApiReachable);
+    window.addEventListener("krikbuzz:api-network-error", markApiNetworkError);
     window.addEventListener(
-      "krikbuzz:offline-cache-response",
-      showCachedDataBanner,
+      "krikbuzz:websocket-connectivity",
+      updateSocketConnectivity,
     );
-    window.addEventListener("krikbuzz:network-match-data", showFreshData);
     window.addEventListener("krikbuzz:match-data-updated", updateDataTimestamp);
     return () => {
-      window.removeEventListener("online", updateOnlineStatus);
+      window.clearInterval(healthCheckTimer);
+      window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", updateOnlineStatus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("krikbuzz:api-reachable", markApiReachable);
       window.removeEventListener(
-        "krikbuzz:offline-cache-response",
-        showCachedDataBanner,
+        "krikbuzz:api-network-error",
+        markApiNetworkError,
       );
-      window.removeEventListener("krikbuzz:network-match-data", showFreshData);
+      window.removeEventListener(
+        "krikbuzz:websocket-connectivity",
+        updateSocketConnectivity,
+      );
       window.removeEventListener(
         "krikbuzz:match-data-updated",
         updateDataTimestamp,
