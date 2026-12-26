@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { createApp } from "./app.js";
 import type { ChatMessageRecord, ChatRepository } from "./chat-repository.js";
 import type { ChatRateLimiter } from "./chat-rate-limiter.js";
-import { MockProvider } from "./llm-provider.js";
+import { MockProvider, type LLMProvider } from "./llm-provider.js";
 import type { ChatDependencies } from "./matches.js";
 import type { MatchRecord, MatchRepository } from "./match-repository.js";
 import {
@@ -402,6 +402,35 @@ describe("match read routes", () => {
     expect(response.body.answer).toBe(
       "I can't answer that from this match's data.",
     );
+  });
+
+  it("answers routed questions without the LLM and marks provider failures unavailable", async () => {
+    const generate = async () => {
+      throw new Error("Provider unavailable");
+    };
+    const provider: LLMProvider = {
+      classify: async () => {
+        throw new Error("Provider unavailable");
+      },
+      generate,
+    };
+    const api = app(new MemoryPredictionRepository(), { provider });
+
+    const routed = await request(api)
+      .post("/api/matches/demo/ask")
+      .send({ question: "Who is the top scorer?" })
+      .expect(200);
+    expect(routed.body.answer).toContain("Batter is the top scorer with 4 runs.");
+    expect(routed.body).not.toHaveProperty("unavailable");
+
+    const unavailable = await request(api)
+      .post("/api/matches/demo/ask")
+      .send({ question: "Tell me an unexpected match fact." })
+      .expect(200);
+    expect(unavailable.body).toEqual({
+      answer: "I couldn't process that right now, please try again",
+      unavailable: true,
+    });
   });
 
   it("restricts simulator control to admins and accepts supported commands", async () => {

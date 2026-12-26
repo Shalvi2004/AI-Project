@@ -22,7 +22,7 @@ At the start of every session, read docs/HANDOFF.md for current project status, 
 - A ball is written to Postgres FIRST, then published to Redis, then broadcast. seq is per-match, monotonic, gapless, assigned inside a transaction.
 - Scoreboard is always derived from stored balls. Overs count LEGAL balls only (wide/no-ball do not count). Run rate = runs / (legalBalls/6).
 - AI must never block the live feed: broadcast the ball immediately, attach commentary asynchronously (2 s timeout, template fallback).
-- "Ask the match": LLM only chooses a vetted stat function + args; server runs it; answer numbers must be verified against the query result. If unanswerable, reply "I can't answer that from this match's data."
+- "Ask the match": deterministic keyword/regex routing handles common stat questions first; otherwise the LLM may only choose a vetted stat function + args. Server runs it, templates the answer, and verifies numbers against the result. On LLM failure retry loose deterministic routing; if unavailable, reply with `unavailable:true`, not the out-of-scope refusal "I can't answer that from this match's data."
 - Chat: rate limit 5 msgs / 10 s / user (429 + Retry-After); moderation via LLM + keyword prefilter; abusive -> HTTP 422 and not stored.
 - Every feature ships with tests. Run `npm test` before declaring a task done. Never leave failing tests.
 - Small, focused commits (conventional commits). Update README/docs as you go. No secrets in git; keep `.env.example` current.

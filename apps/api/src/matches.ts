@@ -182,9 +182,7 @@ export const createMatchesRouter = (
         response.status(404).json({ error: "Match not found" });
         return;
       }
-      response.json({
-        answer: await askService.answer(match.id, parsed.data.question),
-      });
+      response.json(await askService.answer(match.id, parsed.data.question));
     } catch (error) {
       next(error);
     }

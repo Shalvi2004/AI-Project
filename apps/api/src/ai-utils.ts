@@ -32,16 +32,38 @@ export const generateWithTimeout = async (
   }
 };
 
-const numberTokens = (value: unknown): number[] => {
+const nameKeys = new Set(["player", "batter", "bowler", "batters"]);
+
+const numberTokens = (value: unknown, key?: string): number[] => {
+  if (key && nameKeys.has(key)) return [];
   if (typeof value === "number" && Number.isFinite(value)) return [value];
   if (typeof value === "string") {
     return [...value.matchAll(/-?\d+(?:\.\d+)?/g)].map((match) =>
       Number(match[0]),
     );
   }
-  if (Array.isArray(value)) return value.flatMap(numberTokens);
+  if (Array.isArray(value)) return value.flatMap((item) => numberTokens(item));
   if (typeof value === "object" && value !== null) {
-    return Object.values(value).flatMap(numberTokens);
+    return Object.entries(value).flatMap(([childKey, child]) =>
+      numberTokens(child, childKey),
+    );
+  }
+  return [];
+};
+
+const nameValues = (value: unknown, key?: string): string[] => {
+  if (key && nameKeys.has(key)) {
+    if (typeof value === "string") return [value];
+    if (Array.isArray(value)) {
+      return value.filter((item): item is string => typeof item === "string");
+    }
+    return [];
+  }
+  if (Array.isArray(value)) return value.flatMap((item) => nameValues(item));
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).flatMap(([childKey, child]) =>
+      nameValues(child, childKey),
+    );
   }
   return [];
 };
@@ -51,7 +73,18 @@ export const verifyAnswerNumbers = (
   result: unknown,
 ): boolean => {
   const resultNumbers = new Set(numberTokens(result));
-  return [...answer.matchAll(/-?\d+(?:\.\d+)?/g)].every((match) =>
+  const answerWithoutNames = nameValues(result)
+    .filter(Boolean)
+    .sort((left, right) => right.length - left.length)
+    .reduce(
+      (text, name) =>
+        text.replace(
+          new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu"),
+          "",
+        ),
+      answer,
+    );
+  return [...answerWithoutNames.matchAll(/-?\d+(?:\.\d+)?/g)].every((match) =>
     resultNumbers.has(Number(match[0])),
   );
 };

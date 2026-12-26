@@ -7,8 +7,11 @@ import { ScorecardService, type ScorecardBall } from "./scorecard-service.js";
 
 export const UNANSWERABLE_MATCH_QUESTION =
   "I can't answer that from this match's data.";
+export const UNAVAILABLE_MATCH_QUESTION =
+  "I couldn't process that right now, please try again";
 
 const askTimeoutMs = 10_000;
+const answerCacheMs = 3_000;
 const scorecardService = new ScorecardService();
 
 export const statFunctionSchemas = {
@@ -20,6 +23,15 @@ export const statFunctionSchemas = {
     .strict(),
   current_score: z.object({}).strict(),
   run_rate: z
+    .object({ innings: z.number().int().positive().optional() })
+    .strict(),
+  overs: z
+    .object({ innings: z.number().int().positive().optional() })
+    .strict(),
+  wickets_fallen: z
+    .object({ innings: z.number().int().positive().optional() })
+    .strict(),
+  current_players: z
     .object({ innings: z.number().int().positive().optional() })
     .strict(),
   boundary_count: z
@@ -43,20 +55,46 @@ export const statFunctionSchemas = {
       innings: z.number().int().positive().optional(),
     })
     .strict(),
+  player_runs: z
+    .object({
+      player: z.string().min(1),
+      innings: z.number().int().positive().optional(),
+    })
+    .strict(),
+  player_wickets: z
+    .object({
+      player: z.string().min(1),
+      innings: z.number().int().positive().optional(),
+    })
+    .strict(),
 } as const;
 
 type StatFunction = keyof typeof statFunctionSchemas;
+type StatSelection = {
+  function: StatFunction;
+  args: Record<string, unknown>;
+};
+
+export interface AskAnswer {
+  answer: string;
+  unavailable?: true;
+}
 
 const statFunctionDescriptions: Record<StatFunction, string> = {
   top_scorer: "Highest batter runs in an innings.",
   top_wicket_taker: "Most bowler wickets in an innings.",
   current_score: "Runs, wickets, overs, and run rate for the latest innings.",
   run_rate: "Run rate and overs for an innings.",
+  overs: "Overs bowled in an innings.",
+  wickets_fallen: "Wickets fallen in an innings.",
+  current_players: "Current batters and bowler in an innings.",
   boundary_count: "Fours and sixes in an innings.",
   extras: "Extras breakdown for an innings.",
   last_n_balls: "Details for the most recent 1-12 deliveries.",
   partnership: "Runs and batters in the current partnership.",
   runs_in_over: "Runs from a specific over; over numbering starts at zero.",
+  player_runs: "Runs scored by a named batter in an innings.",
+  player_wickets: "Wickets taken by a named bowler in an innings.",
 };
 
 const functionNames = [
@@ -64,11 +102,16 @@ const functionNames = [
   "top_wicket_taker",
   "current_score",
   "run_rate",
+  "overs",
+  "wickets_fallen",
+  "current_players",
   "boundary_count",
   "extras",
   "last_n_balls",
   "partnership",
   "runs_in_over",
+  "player_runs",
+  "player_wickets",
 ] as const satisfies readonly StatFunction[];
 
 const selectionSchema = z.union([
@@ -163,6 +206,34 @@ const calculateStat = (
           }
         : null;
     }
+    case "overs": {
+      const args = statFunctionSchemas.overs.parse(rawArgs);
+      const innings = allInnings.find(
+        (entry) => entry.innings === (args.innings ?? currentInnings),
+      );
+      return innings ? { innings: innings.innings, overs: innings.overs } : null;
+    }
+    case "wickets_fallen": {
+      const args = statFunctionSchemas.wickets_fallen.parse(rawArgs);
+      const innings = allInnings.find(
+        (entry) => entry.innings === (args.innings ?? currentInnings),
+      );
+      return innings
+        ? { innings: innings.innings, wickets: innings.wickets }
+        : null;
+    }
+    case "current_players": {
+      const args = statFunctionSchemas.current_players.parse(rawArgs);
+      const innings = allInnings.find(
+        (entry) => entry.innings === (args.innings ?? currentInnings),
+      );
+      return innings
+        ? {
+            batters: innings.current_batters.map((batter) => batter.player),
+            bowler: innings.current_bowler?.player ?? null,
+          }
+        : null;
+    }
     case "boundary_count": {
       const args = statFunctionSchemas.boundary_count.parse(rawArgs);
       const inningsNumber = args.innings ?? currentInnings;
@@ -200,6 +271,7 @@ const calculateStat = (
         over: ball.over,
         ball_in_over: ball.ball_in_over,
         batter: ball.batter,
+        bowler: ball.bowler,
         runs: ball.runs_bat + ball.extra_runs,
         wicket: ball.wicket_type,
         extra_type: ball.extra_type,
@@ -238,6 +310,34 @@ const calculateStat = (
         ),
       };
     }
+    case "player_runs": {
+      const args = statFunctionSchemas.player_runs.parse(rawArgs);
+      const innings = allInnings.find(
+        (entry) => entry.innings === (args.innings ?? currentInnings),
+      );
+      const batter = innings?.batters.find(
+        (entry) => entry.player === args.player,
+      );
+      return innings && batter
+        ? { player: batter.player, runs: batter.runs, innings: innings.innings }
+        : null;
+    }
+    case "player_wickets": {
+      const args = statFunctionSchemas.player_wickets.parse(rawArgs);
+      const innings = allInnings.find(
+        (entry) => entry.innings === (args.innings ?? currentInnings),
+      );
+      const bowler = innings?.bowlers.find(
+        (entry) => entry.player === args.player,
+      );
+      return innings && bowler
+        ? {
+            player: bowler.player,
+            wickets: bowler.wickets,
+            innings: innings.innings,
+          }
+        : null;
+    }
   }
 };
 
@@ -255,6 +355,13 @@ const phraseAnswer = (name: StatFunction, result: unknown): string => {
   }
   if (!isRecord(result)) return templateAnswer(result);
   if (
+    name === "player_runs" &&
+    typeof result.player === "string" &&
+    typeof result.runs === "number"
+  ) {
+    return `${result.player} scored ${result.runs} runs.`;
+  }
+  if (
     name === "top_scorer" &&
     typeof result.player === "string" &&
     typeof result.runs === "number"
@@ -266,7 +373,14 @@ const phraseAnswer = (name: StatFunction, result: unknown): string => {
     typeof result.player === "string" &&
     typeof result.wickets === "number"
   ) {
-    return `${result.player} is the top wicket taker with ${result.wickets} wickets.`;
+    return `${result.player} is the top wicket taker with ${result.wickets} ${result.wickets === 1 ? "wicket" : "wickets"}.`;
+  }
+  if (
+    name === "player_wickets" &&
+    typeof result.player === "string" &&
+    typeof result.wickets === "number"
+  ) {
+    return `${result.player} took ${result.wickets} ${result.wickets === 1 ? "wicket" : "wickets"}.`;
   }
   if (
     name === "current_score" &&
@@ -285,6 +399,24 @@ const phraseAnswer = (name: StatFunction, result: unknown): string => {
   ) {
     return `The run rate is ${result.run_rate} after ${result.overs} overs.`;
   }
+  if (name === "overs" && typeof result.overs === "string") {
+    return `${result.overs} overs have been bowled.`;
+  }
+  if (name === "wickets_fallen" && typeof result.wickets === "number") {
+    return `${result.wickets} ${result.wickets === 1 ? "wicket has" : "wickets have"} fallen.`;
+  }
+  if (
+    name === "current_players" &&
+    Array.isArray(result.batters) &&
+    result.batters.every((batter) => typeof batter === "string")
+  ) {
+    const batters = result.batters.length
+      ? result.batters.join(" and ")
+      : "No current batter is recorded";
+    const bowler =
+      typeof result.bowler === "string" ? result.bowler : "no bowler is recorded";
+    return `${batters} ${result.batters.length === 1 ? "is" : "are"} batting; ${bowler} is bowling.`;
+  }
   if (name === "boundary_count") {
     return `Boundary count: ${JSON.stringify(result)}.`;
   }
@@ -296,7 +428,7 @@ const phraseAnswer = (name: StatFunction, result: unknown): string => {
     typeof result.runs === "number"
   ) {
     const batters = result.batters.join(" and ");
-    return `The current partnership${batters ? ` of ${batters}` : ""} has ${result.runs} runs.`;
+    return `The current partnership${batters ? ` of ${batters}` : ""} has ${result.runs} ${result.runs === 1 ? "run" : "runs"}.`;
   }
   if (
     name === "runs_in_over" &&
@@ -308,19 +440,177 @@ const phraseAnswer = (name: StatFunction, result: unknown): string => {
   return templateAnswer(result);
 };
 
+const normalizeQuestion = (question: string) =>
+  question.normalize("NFKC").trim().toLocaleLowerCase("en-US");
+
+const readInnings = (question: string): number | undefined => {
+  const explicit = question.match(/\binnings?\s*(\d+)\b/i);
+  if (explicit) {
+    const innings = Number(explicit[1]);
+    if (Number.isSafeInteger(innings) && innings > 0) return innings;
+  }
+  if (/\b(first|1st)\s+innings\b/i.test(question)) return 1;
+  if (/\b(second|2nd)\s+innings\b/i.test(question)) return 2;
+  return undefined;
+};
+
+const findPlayerName = (
+  question: string,
+  balls: ScorecardBall[],
+  role: "batter" | "bowler",
+): string | undefined => {
+  const names = [
+    ...new Set(
+      balls.map((ball) => (role === "batter" ? ball.batter : ball.bowler)),
+    ),
+  ].sort((left, right) => right.length - left.length);
+  return names.find((name) => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, "iu").test(
+      question,
+    );
+  });
+};
+
+export const routeDeterministicIntent = (
+  question: string,
+  balls: ScorecardBall[],
+  loose = false,
+): StatSelection | undefined => {
+  const normalized = normalizeQuestion(question);
+  if (unsupportedQuestionPattern.test(normalized)) return undefined;
+  const innings = readInnings(normalized);
+  const args = innings === undefined ? {} : { innings };
+  const choose = (
+    fn: StatFunction,
+    extraArgs: Record<string, unknown> = {},
+  ): StatSelection => ({ function: fn, args: { ...args, ...extraArgs } });
+
+  const batter = findPlayerName(normalized, balls, "batter");
+  const bowler = findPlayerName(normalized, balls, "bowler");
+  if (
+    batter &&
+    /\b(?:how many|number of|runs?|score|scored|made)\b/i.test(normalized)
+  ) {
+    return choose("player_runs", { player: batter });
+  }
+  if (
+    bowler &&
+    /\b(?:how many|number of|wickets?|bowled|took|taken)\b/i.test(normalized)
+  ) {
+    return choose("player_wickets", { player: bowler });
+  }
+
+  if (
+    /\b(?:top|highest|leading)\s+(?:run\s+)?scorer\b|\bmost\s+runs?\b|\bwho\s+(?:has\s+)?scored\s+the\s+most\b/i.test(
+      normalized,
+    )
+  ) {
+    return choose("top_scorer");
+  }
+  if (
+    /\b(?:top|leading)\s+wicket[- ]?taker\b|\bmost\s+wickets?\b|\bwho\s+took\s+the\s+most\s+wickets?\b/i.test(
+      normalized,
+    )
+  ) {
+    return choose("top_wicket_taker");
+  }
+  const overMatch = normalized.match(/\bruns?\s+(?:scored\s+)?in\s+(?:the\s+)?over\s+(\d+)\b|\bover\s+(\d+)\s+runs?\b/i);
+  if (overMatch) {
+    const over = Number(overMatch[1] ?? overMatch[2]);
+    if (Number.isSafeInteger(over) && over >= 0) {
+      return choose("runs_in_over", { over });
+    }
+  }
+  if (/\b(?:current\s+)?score\b|\bhow many runs\b/i.test(normalized)) {
+    return choose("current_score");
+  }
+  if (/\brun\s+rate\b|\bscoring\s+rate\b/i.test(normalized)) {
+    return choose("run_rate");
+  }
+  if (/\b(?:how many\s+)?overs?\b|\bovers?\s+bowled\b/i.test(normalized)) {
+    return choose("overs");
+  }
+  if (/\bwickets?\s+(?:have\s+)?fallen\b|\bhow many wickets\b/i.test(normalized)) {
+    return choose("wickets_fallen");
+  }
+  if (
+    /\b(?:fours?\s+and\s+sixes|sixes?\s+and\s+fours?|boundary\s+count|boundaries)\b/i.test(
+      normalized,
+    )
+  ) {
+    return choose("boundary_count");
+  }
+  if (/\bextras?\b|\bwide(?:s)?\b|\bno[- ]balls?\b/i.test(normalized)) {
+    return choose("extras");
+  }
+  if (/\blast\b.{0,12}\bballs?\b|\brecent\s+balls?\b/i.test(normalized)) {
+    const countMatch = normalized.match(/\blast\s+(\d+)\s+balls?\b/i);
+    const count = countMatch ? Number(countMatch[1]) : 6;
+    if (Number.isSafeInteger(count) && count >= 1 && count <= 12) {
+      return choose("last_n_balls", { count });
+    }
+    return undefined;
+  }
+  if (/\bpartnership\b|\bstand\b/i.test(normalized)) {
+    return choose("partnership");
+  }
+  if (/\b(?:who(?:'s| is)\s+)?(?:currently\s+)?batting\b|\bwho\s+is\s+bowling\b|\bcurrent\s+players?\b/i.test(normalized)) {
+    return choose("current_players");
+  }
+
+  if (loose) {
+    if (/\bscorer\b|\bruns?\b/i.test(normalized)) return choose("top_scorer");
+    if (/\bwickets?\b/i.test(normalized)) return choose("wickets_fallen");
+    if (/\bbatting\b|\bbowling\b/i.test(normalized))
+      return choose("current_players");
+    if (/\bovers?\b/i.test(normalized)) return choose("overs");
+    if (/\bboundar(?:y|ies)\b|\bfours?\b|\bsixes?\b/i.test(normalized))
+      return choose("boundary_count");
+    if (/\bextras?\b/i.test(normalized)) return choose("extras");
+  }
+  return undefined;
+};
+
 export class AskService {
+  private readonly answerCache = new Map<
+    string,
+    { answer: AskAnswer; expiresAt: number }
+  >();
+
   constructor(
     private readonly repository: MatchRepository,
     private readonly provider: LLMProvider,
     private readonly timeoutMs = askTimeoutMs,
   ) {}
 
-  async answer(matchId: string, question: string): Promise<string> {
+  async answer(matchId: string, question: string): Promise<AskAnswer> {
     if (unsupportedQuestionPattern.test(question.normalize("NFKC"))) {
-      return UNANSWERABLE_MATCH_QUESTION;
+      return { answer: UNANSWERABLE_MATCH_QUESTION };
     }
     const balls = await this.repository.getCurrentCycleBalls(matchId);
-    if (balls.length === 0) return UNANSWERABLE_MATCH_QUESTION;
+    if (balls.length === 0) {
+      return { answer: "No runs have been scored yet in this innings." };
+    }
+
+    const latestSeq = Math.max(...balls.map((ball) => ball.seq));
+    const cacheKey = JSON.stringify([
+      matchId,
+      latestSeq,
+      normalizeQuestion(question),
+    ]);
+    const now = Date.now();
+    for (const [key, entry] of this.answerCache) {
+      if (entry.expiresAt <= now) this.answerCache.delete(key);
+    }
+    const cached = this.answerCache.get(cacheKey);
+    if (cached) return cached.answer;
+
+    const directSelection = routeDeterministicIntent(question, balls);
+    if (directSelection) {
+      const directAnswer = this.answerSelection(directSelection, balls);
+      return this.cacheAnswer(cacheKey, directAnswer);
+    }
 
     let rawSelection: string;
     try {
@@ -334,7 +624,7 @@ export class AskService {
       if (!isLLMUnavailableError(error)) {
         console.error("Match question selection failed", error);
       }
-      return UNANSWERABLE_MATCH_QUESTION;
+      return this.fallbackOrUnavailable(question, balls, cacheKey);
     }
 
     let selectionInput: unknown;
@@ -342,11 +632,26 @@ export class AskService {
       selectionInput = JSON.parse(rawSelection);
     } catch (error) {
       console.error("Match question selection was not valid JSON", error);
-      return UNANSWERABLE_MATCH_QUESTION;
+      return this.fallbackOrUnavailable(question, balls, cacheKey);
     }
     const selection = selectionSchema.safeParse(selectionInput);
-    if (!selection.success || selection.data.function === null) {
-      return UNANSWERABLE_MATCH_QUESTION;
+    if (!selection.success) {
+      if (
+        isRecord(selectionInput) &&
+        typeof selectionInput.function === "string" &&
+        !functionNames.some((name) => name === selectionInput.function)
+      ) {
+        return this.cacheAnswer(cacheKey, {
+          answer: UNANSWERABLE_MATCH_QUESTION,
+        });
+      }
+      console.error("Match question selection did not match the schema");
+      return this.fallbackOrUnavailable(question, balls, cacheKey);
+    }
+    if (selection.data.function === null) {
+      return this.cacheAnswer(cacheKey, {
+        answer: UNANSWERABLE_MATCH_QUESTION,
+      });
     }
 
     let result: unknown;
@@ -358,15 +663,62 @@ export class AskService {
       );
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return UNANSWERABLE_MATCH_QUESTION;
+        return this.fallbackOrUnavailable(question, balls, cacheKey);
       }
       throw error;
     }
-    if (result === null) return UNANSWERABLE_MATCH_QUESTION;
+    if (result === null) {
+      return this.cacheAnswer(cacheKey, {
+        answer: UNANSWERABLE_MATCH_QUESTION,
+      });
+    }
+    return this.cacheAnswer(cacheKey, this.formatAnswer(selection.data.function, result));
+  }
 
-    const answer = phraseAnswer(selection.data.function, result);
-    return verifyAnswerNumbers(answer, result)
-      ? answer
-      : templateAnswer(result);
+  private fallbackOrUnavailable(
+    question: string,
+    balls: ScorecardBall[],
+    cacheKey: string,
+  ): AskAnswer {
+    const selection = routeDeterministicIntent(question, balls, true);
+    if (selection) {
+      return this.cacheAnswer(cacheKey, this.answerSelection(selection, balls));
+    }
+    return { answer: UNAVAILABLE_MATCH_QUESTION, unavailable: true };
+  }
+
+  private answerSelection(
+    selection: StatSelection,
+    balls: ScorecardBall[],
+  ): AskAnswer {
+    try {
+      const result = calculateStat(selection.function, selection.args, balls);
+      if (result === null) return { answer: UNANSWERABLE_MATCH_QUESTION };
+      return this.formatAnswer(selection.function, result);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return { answer: UNANSWERABLE_MATCH_QUESTION };
+      }
+      throw error;
+    }
+  }
+
+  private formatAnswer(name: StatFunction, result: unknown): AskAnswer {
+    const answer = phraseAnswer(name, result);
+    return {
+      answer: verifyAnswerNumbers(answer, result)
+        ? answer
+        : templateAnswer(result),
+    };
+  }
+
+  private cacheAnswer(cacheKey: string, answer: AskAnswer): AskAnswer {
+    if (!answer.unavailable) {
+      this.answerCache.set(cacheKey, {
+        answer,
+        expiresAt: Date.now() + answerCacheMs,
+      });
+    }
+    return answer;
   }
 }
