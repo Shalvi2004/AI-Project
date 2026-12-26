@@ -1,4 +1,4 @@
-import webPush from "web-push";
+import * as webPush from "web-push"
 import type { ScorecardBall } from "./scorecard-service.js";
 import type {
   PushSubscriptionRecord,
