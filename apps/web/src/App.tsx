@@ -171,6 +171,7 @@ function App() {
       return null;
     }
   });
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(() =>
     window.localStorage.getItem("krikbuzz.token"),
   );
@@ -215,6 +216,15 @@ function App() {
     const updateSocketConnectivity = (event: Event) => {
       setSocketConnected((event as CustomEvent<boolean>).detail === true);
     };
+    const handleAuthenticationRequired = (event: Event) => {
+      const detail = (event as CustomEvent<{ hadSession: boolean }>).detail;
+      if (!detail?.hadSession) return;
+      setToken(null);
+      setUser(null);
+      setAuthNotice("Your session expired. Please sign in again.");
+      window.history.replaceState({}, "", "/login");
+      setScreen({ name: "auth", mode: "login" });
+    };
     const checkApiHealth = () => {
       void apiRequest<{ status: string }>("/api/health").catch(() => {});
     };
@@ -235,6 +245,10 @@ function App() {
       "krikbuzz:websocket-connectivity",
       updateSocketConnectivity,
     );
+    window.addEventListener(
+      "krikbuzz:authentication-required",
+      handleAuthenticationRequired,
+    );
     window.addEventListener("krikbuzz:match-data-updated", updateDataTimestamp);
     return () => {
       window.clearInterval(healthCheckTimer);
@@ -251,6 +265,10 @@ function App() {
         updateSocketConnectivity,
       );
       window.removeEventListener(
+        "krikbuzz:authentication-required",
+        handleAuthenticationRequired,
+      );
+      window.removeEventListener(
         "krikbuzz:match-data-updated",
         updateDataTimestamp,
       );
@@ -258,6 +276,7 @@ function App() {
   }, []);
 
   const navigate = useCallback((next: Screen) => {
+    setAuthNotice(null);
     navigateTo(next, setScreen);
   }, []);
   const signOut = () => {
@@ -268,6 +287,7 @@ function App() {
     navigate({ name: "matches" });
   };
   const handleAuthenticated = (nextToken: string, nextUser: User) => {
+    setAuthNotice(null);
     window.localStorage.setItem("krikbuzz.token", nextToken);
     window.localStorage.setItem("krikbuzz.user", JSON.stringify(nextUser));
     setToken(nextToken);
@@ -386,6 +406,8 @@ function App() {
             onModeChange={(mode) => navigate({ name: "auth", mode })}
             onAuthenticated={handleAuthenticated}
             onBack={() => navigate({ name: "matches" })}
+            notice={authNotice}
+            onNoticeDismiss={() => setAuthNotice(null)}
           />
         ) : screen.name === "admin" ? (
           <AdminScreen
@@ -622,11 +644,15 @@ function AuthScreen({
   onModeChange,
   onAuthenticated,
   onBack,
+  notice,
+  onNoticeDismiss,
 }: {
   mode: "login" | "signup";
   onModeChange: (mode: "login" | "signup") => void;
   onAuthenticated: (token: string, user: User) => void;
   onBack: () => void;
+  notice: string | null;
+  onNoticeDismiss: () => void;
 }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -638,6 +664,7 @@ function AuthScreen({
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
+    onNoticeDismiss();
     setSubmitting(true);
     try {
       const result = await apiRequest<{ token: string; user: User }>(
@@ -719,6 +746,11 @@ function AuthScreen({
                 : "Sign in to pick up where you left off."}
             </p>
           </div>
+          {notice && !error && (
+            <div className="form-error" role="alert">
+              {notice}
+            </div>
+          )}
           {error && (
             <div className="form-error" role="alert">
               {error}

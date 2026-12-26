@@ -301,6 +301,44 @@ test("fans can create an account", async ({ page }) => {
   await expect(page).toHaveURL("/");
 });
 
+test("an expired API session clears saved auth and prompts the fan to sign in", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("krikbuzz.token", "expired-token");
+    localStorage.setItem(
+      "krikbuzz.user",
+      JSON.stringify({
+        id: "fan-1",
+        email: "asha@example.com",
+        name: "Asha",
+        role: "fan",
+      }),
+    );
+  });
+  await mockMatchApi(page, () => 100);
+  await page.route("**/api/matches/demo/predictions", (route) =>
+    respond(route, { error: "Invalid or expired token" }, 401),
+  );
+  await page.routeWebSocket("**/ws?*", () => {});
+
+  await page.goto("/match/demo");
+
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(
+    page.getByRole("heading", { name: "Good to have you back." }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Your session expired. Please sign in again.",
+  );
+  expect(
+    await page.evaluate(() => ({
+      token: localStorage.getItem("krikbuzz.token"),
+      user: localStorage.getItem("krikbuzz.user"),
+    })),
+  ).toEqual({ token: null, user: null });
+});
+
 test("fans can ask the match a question by voice", async ({ page }) => {
   let submittedQuestion: string | undefined;
   await page.addInitScript(() => {

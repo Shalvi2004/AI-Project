@@ -119,6 +119,9 @@ const cacheUpdateKey = "krikbuzz.match-data-updated-at";
 const matchDataPath = /^\/api\/matches(?:\/[^/]+\/(?:scorecard|balls))?$/;
 const apiReachableEvent = "krikbuzz:api-reachable";
 const apiNetworkErrorEvent = "krikbuzz:api-network-error";
+const authenticationRequiredEvent = "krikbuzz:authentication-required";
+const tokenStorageKey = "krikbuzz.token";
+const userStorageKey = "krikbuzz.user";
 
 const recordMatchDataUpdate = (path: string, response: Response) => {
   if (!matchDataPath.test(new URL(path, window.location.origin).pathname)) {
@@ -184,6 +187,18 @@ export const apiRequest = async <T>(
       window.dispatchEvent(new Event(apiNetworkErrorEvent));
     }
     throw error;
+  }
+  if (response.status === 401) {
+    const hadSession =
+      headers.has("Authorization") ||
+      Boolean(window.localStorage.getItem(tokenStorageKey));
+    window.localStorage.removeItem(tokenStorageKey);
+    window.localStorage.removeItem(userStorageKey);
+    window.dispatchEvent(
+      new CustomEvent(authenticationRequiredEvent, {
+        detail: { hadSession },
+      }),
+    );
   }
   window.dispatchEvent(new Event(apiReachableEvent));
   if (response.ok && (options.method ?? "GET").toUpperCase() === "GET") {

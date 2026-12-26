@@ -8,6 +8,10 @@ import {
   type WicketPushEvent,
   type WicketPushTestMessageEvent,
 } from "./push-notification-handler.js";
+import {
+  isCacheableApiResponse,
+  shouldCachePublicMatchData,
+} from "./service-worker-cache-policy.js";
 
 interface NotificationClickEventLike {
   notification: {
@@ -67,12 +71,7 @@ registerRoute(
 );
 
 registerRoute(
-  ({ request, url }) =>
-    request.method === "GET" &&
-    url.pathname !== "/ws" &&
-    !url.pathname.startsWith("/api/auth/") &&
-    (url.pathname === "/api/matches" ||
-      /^\/api\/matches\/[^/]+\/(?:scorecard|balls)$/.test(url.pathname)),
+  ({ request, url }) => shouldCachePublicMatchData(request, url),
   new NetworkFirst({
     cacheName: "krikbuzz-match-data",
     networkTimeoutSeconds: 3,
@@ -83,7 +82,7 @@ registerRoute(
       }),
       {
         async cacheWillUpdate({ response }) {
-          if (!response || response.status !== 200) return null;
+          if (!isCacheableApiResponse(response)) return null;
           const headers = new Headers(response.headers);
           headers.set("X-Krikbuzz-Cached-At", new Date().toISOString());
           return new Response(response.clone().body, {
