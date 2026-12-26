@@ -158,6 +158,9 @@ requests, and the `/ws` live socket are not cached. A banner shows the time of
 the last cached match-data response, and an update prompt appears when a new
 service worker is ready.
 
+Regenerate the PWA icons from `apps/web/public/pwa-icon.svg` with
+`npm run icons:generate --workspace @krikbuzz/web`.
+
 Build and serve the production app before testing PWA installation and offline
 behavior (service workers are not enabled by the Vite development server):
 

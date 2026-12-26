@@ -72,6 +72,7 @@ export default defineConfig(({ mode }) => {
         manifest: {
           name: "Krikbuzz Live",
           short_name: "Krikbuzz",
+          id: "/",
           description: "Real-time cricket match centre",
           theme_color: "#0b1220",
           background_color: "#0b1220",
