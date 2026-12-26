@@ -10,6 +10,7 @@ import {
 import type { MatchRepository } from "./match-repository.js";
 import type { PredictionRepository } from "./prediction-repository.js";
 import { createPushRouter, type PushDependencies } from "./push.js";
+import { getModerationMetrics } from "./chat-moderation.js";
 
 export const createApp = (options: {
   authRepository: AuthRepository;
@@ -43,6 +44,12 @@ export const createApp = (options: {
 
   app.get("/api/metrics", async (_request, response, next) => {
     try {
+      const moderation = getModerationMetrics();
+      const moderationCounts =
+        (await options.chat.moderationRepository?.getMetrics()) ?? {
+          blockedCount: moderation.blockedCount,
+          skippedCheckCount: moderation.skippedCheckCount,
+        };
       response.json({
         instanceId,
         ...(options.metrics?.getClientMetrics() ?? {
@@ -51,6 +58,7 @@ export const createApp = (options: {
         }),
         isSimulatorLeader: options.metrics?.isSimulatorLeader() ?? false,
         simulator: (await options.simulator?.getMetrics?.()) ?? null,
+        moderation: { ...moderation, ...moderationCounts },
         uptime: process.uptime(),
       });
     } catch (error) {

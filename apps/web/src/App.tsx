@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import {
+  ApiRequestError,
   apiRequest,
   type Ball,
   type ChatMessage,
@@ -863,6 +864,7 @@ function MatchCentre({
   const [chatLoading, setChatLoading] = useState(true);
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [chatSendError, setChatSendError] = useState<string | null>(null);
+  const [chatSendBlocked, setChatSendBlocked] = useState(false);
   const [chatAttempt, setChatAttempt] = useState(0);
   const [chatText, setChatText] = useState("");
   const [chatSending, setChatSending] = useState(false);
@@ -1115,6 +1117,7 @@ function MatchCentre({
     if (!token || !chatText.trim() || chatSending) return;
     setChatSending(true);
     setChatSendError(null);
+    setChatSendBlocked(false);
     try {
       const result = await apiRequest<{ message: ChatMessage }>(
         `/api/matches/${match.id}/chat`,
@@ -1128,9 +1131,16 @@ function MatchCentre({
       );
       setChatText("");
     } catch (error) {
-      setChatSendError(
-        error instanceof Error ? error.message : "Message could not be sent.",
-      );
+      if (error instanceof ApiRequestError && error.status === 422) {
+        setChatSendBlocked(true);
+        setChatSendError(
+          `Message blocked. ${error.reason ?? "Please keep chat respectful."}`,
+        );
+      } else {
+        setChatSendError(
+          error instanceof Error ? error.message : "Message could not be sent.",
+        );
+      }
     } finally {
       setChatSending(false);
     }
@@ -1568,12 +1578,17 @@ function MatchCentre({
                 Sign in to join the conversation <Icon name="arrow" size={16} />
               </button>
             )}
-            {chatSendError && (
-              <LoadError
-                message={chatSendError}
-                onRetry={() => void sendChat()}
-              />
-            )}
+            {chatSendError &&
+              (chatSendBlocked ? (
+                <p className="inline-error" role="alert" aria-live="assertive">
+                  {chatSendError}
+                </p>
+              ) : (
+                <LoadError
+                  message={chatSendError}
+                  onRetry={() => void sendChat()}
+                />
+              ))}
           </section>
         </div>
 

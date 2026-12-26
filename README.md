@@ -102,38 +102,43 @@ examples, not credentials. The API requires a `JWT_SECRET` of at least 32
 characters; use a randomly generated secret. The admin password must be at
 least 12 characters.
 
-| Name                       | Purpose                                                                       | Example                                                  | Required                      |
-| -------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------- |
-| `NODE_ENV`                 | Runtime environment                                                           | `development`                                            | No                            |
-| `PORT`                     | Platform-provided API or web container listen port                            | Set by Railway                                           | Deployment                    |
-| `API_PORT`                 | Local API listen port; used if `PORT` is unset                                | `3000`                                                   | No                            |
-| `WEB_PORT`                 | Local Vite development server port                                            | `5173`                                                   | No                            |
-| `DATABASE_URL`             | PostgreSQL connection string                                                  | `postgres://postgres:postgres@localhost:5432/krikbuzz`   | Yes, API                      |
-| `REDIS_URL`                | Redis connection string                                                       | `redis://localhost:6379`                                 | Yes, API                      |
-| `JWT_SECRET`               | JWT signing secret; minimum 32 characters                                     | `<generate-a-long-random-secret>`                        | Yes, API                      |
-| `CORS_ORIGIN`              | Comma-separated exact browser origins, with scheme and optional port, no path | `https://web-production-b0b8e2e2.up.railway.app`         | Production cross-origin       |
-| `INSTANCE_ID`              | Stable label for API metrics                                                  | `api-1`                                                  | No; generated if omitted      |
-| `SIMULATION_INTERVAL_MS`   | Demo tick speed, 250–3000 ms                                                  | `3000`                                                   | No                            |
-| `ADMIN_EMAIL`              | Admin account email; configure together with password                         | `admin@example.com`                                      | For admin seeding             |
-| `ADMIN_PASSWORD`           | Admin password; minimum 12 characters                                         | `<set-in-secret-manager>`                                | For admin seeding             |
-| `ADMIN_NAME`               | Admin display name, up to 100 characters                                      | `Administrator`                                          | No                            |
-| `LLM_PROVIDER`             | Primary LLM: `mock`, `gemini`, or `groq`                                      | `mock`                                                   | No                            |
-| `LLM_MAX_CALLS_PER_MINUTE` | LLM request coordinator limit                                                 | `10`                                                     | No                            |
-| `LLM_API_KEY`              | Shared provider key when provider-specific key is absent                      | `<provider-key>`                                         | If selected provider needs it |
-| `GEMINI_API_KEY`           | Gemini key; can be primary or Groq-fallback companion                         | `<gemini-key>`                                           | If using Gemini               |
-| `GROQ_API_KEY`             | Groq key; can be primary or Gemini fallback                                   | `<groq-key>`                                             | If using Groq/fallback        |
-| `LLM_MODEL`                | Model name override for the selected primary provider                         | `gemini-3.8-flash`                                       | No                            |
-| `LLM_TIMEOUT_MS`           | LLM request timeout                                                           | `2000`                                                   | No                            |
-| `VAPID_PUBLIC_KEY`         | Web Push public key                                                           | `<vapid-public-key>`                                     | No; needed for push           |
-| `VAPID_PRIVATE_KEY`        | Web Push private key                                                          | `<vapid-private-key>`                                    | No; needed for push           |
-| `VAPID_SUBJECT`            | VAPID contact URI (`mailto:` or HTTPS)                                        | `mailto:admin@example.com`                               | No; needed for push           |
-| `VITE_API_URL`             | Web build-time API origin                                                     | `https://ai-project-production-4febc421.up.railway.app`  | Production web build          |
-| `VITE_WS_URL`              | Web build-time WebSocket URL including `/ws`                                  | `wss://ai-project-production-4febc421.up.railway.app/ws` | Production web build          |
+| Name                        | Purpose                                                                       | Example                                                  | Required                      |
+| --------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------- |
+| `NODE_ENV`                  | Runtime environment                                                           | `development`                                            | No                            |
+| `PORT`                      | Platform-provided API or web container listen port                            | Set by Railway                                           | Deployment                    |
+| `API_PORT`                  | Local API listen port; used if `PORT` is unset                                | `3000`                                                   | No                            |
+| `WEB_PORT`                  | Local Vite development server port                                            | `5173`                                                   | No                            |
+| `DATABASE_URL`              | PostgreSQL connection string                                                  | `postgres://postgres:postgres@localhost:5432/krikbuzz`   | Yes, API                      |
+| `REDIS_URL`                 | Redis connection string                                                       | `redis://localhost:6379`                                 | Yes, API                      |
+| `JWT_SECRET`                | JWT signing secret; minimum 32 characters                                     | `<generate-a-long-random-secret>`                        | Yes, API                      |
+| `CORS_ORIGIN`               | Comma-separated exact browser origins, with scheme and optional port, no path | `https://web-production-b0b8e2e2.up.railway.app`         | Production cross-origin       |
+| `INSTANCE_ID`               | Stable label for API metrics                                                  | `api-1`                                                  | No; generated if omitted      |
+| `SIMULATION_INTERVAL_MS`    | Demo tick speed, 250–3000 ms                                                  | `3000`                                                   | No                            |
+| `ADMIN_EMAIL`               | Admin account email; configure together with password                         | `admin@example.com`                                      | For admin seeding             |
+| `ADMIN_PASSWORD`            | Admin password; minimum 12 characters                                         | `<set-in-secret-manager>`                                | For admin seeding             |
+| `ADMIN_NAME`                | Admin display name, up to 100 characters                                      | `Administrator`                                          | No                            |
+| `LLM_PROVIDER`              | Primary LLM: `mock`, `gemini`, or `groq`                                      | `mock`                                                   | No                            |
+| `LLM_MAX_CALLS_PER_MINUTE`  | LLM request coordinator limit                                                 | `10`                                                     | No                            |
+| `LLM_API_KEY`               | Shared provider key when provider-specific key is absent                      | `<provider-key>`                                         | If selected provider needs it |
+| `GEMINI_API_KEY`            | Gemini key; can be primary or Groq-fallback companion                         | `<gemini-key>`                                           | If using Gemini               |
+| `GROQ_API_KEY`              | Groq key; can be primary or Gemini fallback                                   | `<groq-key>`                                             | If using Groq/fallback        |
+| `LLM_MODEL`                 | Model name override for the selected primary provider                         | `gemini-3.8-flash`                                       | No                            |
+| `LLM_TIMEOUT_MS`            | LLM request timeout                                                           | `2000`                                                   | No                            |
+| `CHAT_MODERATION_BLOCKLIST` | Additional comma-separated normalized terms blocked before an LLM check       | Empty                                                    | No                            |
+| `VAPID_PUBLIC_KEY`          | Web Push public key                                                           | `<vapid-public-key>`                                     | No; needed for push           |
+| `VAPID_PRIVATE_KEY`         | Web Push private key                                                          | `<vapid-private-key>`                                    | No; needed for push           |
+| `VAPID_SUBJECT`             | VAPID contact URI (`mailto:` or HTTPS)                                        | `mailto:admin@example.com`                               | No; needed for push           |
+| `VITE_API_URL`              | Web build-time API origin                                                     | `https://ai-project-production-4febc421.up.railway.app`  | Production web build          |
+| `VITE_WS_URL`               | Web build-time WebSocket URL including `/ws`                                  | `wss://ai-project-production-4febc421.up.railway.app/ws` | Production web build          |
 
 For production, configure `CORS_ORIGIN` to the exact web origin. Set
 `VITE_API_URL` and `VITE_WS_URL` when building the web image; these are build
 inputs, not runtime settings. If using Gemini with Groq fallback, set both
 provider keys. With `LLM_PROVIDER=mock`, no external LLM request is made.
+The mock provider is refused in production. A real provider key enables the
+LLM moderation layer; without one, the API warns that keyword moderation is
+the only available layer. Run database migrations before starting the API to
+create the moderation audit and mute tables.
 
 ### Start local infrastructure and development servers
 
@@ -247,7 +252,7 @@ accounts are provisioned only through the environment-driven seeder.
 | `GET /matches`                       | Public | None                                               | `{"matches":[{"id":"demo","home_team":"...","away_team":"...","format":"T20","status":"live","created_at":"...","updated_at":"..."}]}`                                                                                                                                                                       |
 | `GET /matches/:id/balls?since=<seq>` | Public | `since` is a non-negative integer; defaults to `0` | `{"balls":[{"seq":1,"createdAt":1760000000000,"innings":1,"over":0,"ball_in_over":1,"batter":"...","bowler":"...","runs_bat":1,"extra_type":null,"extra_runs":0,"is_legal":true,"wicket_type":null,"player_out":null}]}`                                                                                     |
 | `GET /matches/:id/scorecard`         | Public | None                                               | `{"match_id":"demo","innings":[{"innings":1,"runs":0,"wickets":0,"legal_balls":0,"overs":"0.0","run_rate":0,"batters":[],"current_batters":[],"bowlers":[],"current_bowler":null,"extras":{"total":0,"wides":0,"no_balls":0,"byes":0,"leg_byes":0,"penalty":0},"fall_of_wickets":[],"innings_over":false}]}` |
-| `POST /matches/:id/ask`              | Public | `{"question":"Who scored the most?"}`              | `200 {"answer":"<answer grounded in match data>"}; LLM outage without a deterministic match is `{"answer":"I couldn't process that right now, please try again","unavailable":true}` |
+| `POST /matches/:id/ask`              | Public | `{"question":"Who scored the most?"}`              | `200 {"answer":"<answer grounded in match data>"}; LLM outage without a deterministic match is `{"answer":"I couldn't process that right now, please try again","unavailable":true}`                                                                                                                         |
 
 Ball sequence numbers are strictly increasing per match. The balls endpoint
 returns rows whose `seq` is greater than `since`, ascending, and retains history
@@ -291,9 +296,13 @@ per match, innings, and over, before that over starts. Completed overs score
 
 Chat history returns up to the latest 100 messages in chronological order.
 Posting is limited to five messages per user in a rolling 10-second window.
-Messages are keyword-filtered and then checked by the configured moderation
-provider; rejected abusive content is neither stored nor broadcast. If
-moderation fails or times out, the keyword filter is the fallback.
+Messages are normalized and keyword-filtered before the configured strict-JSON
+moderation provider; if the provider is unavailable, stricter heuristics run
+alongside the keyword layer. Rejected content returns HTTP 422 with
+`{"error":"message_blocked","reason":"..."}` and is neither stored nor
+broadcast. Three blocks in ten minutes mute the user for five minutes and
+return `429`. Audit events keep only an 80-character preview. WebSocket chat
+is broadcast-only; clients must post through the authenticated REST route.
 
 ### Web Push
 

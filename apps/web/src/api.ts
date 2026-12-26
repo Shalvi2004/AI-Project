@@ -123,6 +123,18 @@ const authenticationRequiredEvent = "krikbuzz:authentication-required";
 const tokenStorageKey = "krikbuzz.token";
 const userStorageKey = "krikbuzz.user";
 
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly reason?: string,
+  ) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
 const recordMatchDataUpdate = (path: string, response: Response) => {
   if (!matchDataPath.test(new URL(path, window.location.origin).pathname)) {
     return;
@@ -218,14 +230,18 @@ export const apiRequest = async <T>(
     }
   }
   if (!response.ok) {
-    const message =
-      typeof payload === "object" &&
-      payload !== null &&
-      "error" in payload &&
-      typeof payload.error === "string"
-        ? payload.error
-        : `Request failed (${response.status})`;
-    throw new Error(message);
+    const body =
+      typeof payload === "object" && payload !== null ? payload : undefined;
+    const code =
+      body && "error" in body && typeof body.error === "string"
+        ? body.error
+        : undefined;
+    const reason =
+      body && "reason" in body && typeof body.reason === "string"
+        ? body.reason
+        : undefined;
+    const message = code ?? `Request failed (${response.status})`;
+    throw new ApiRequestError(message, response.status, code, reason);
   }
   if (payload === undefined) {
     throw new Error("The server returned an empty response.");

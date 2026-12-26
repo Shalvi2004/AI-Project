@@ -124,7 +124,14 @@ describe("GET /api/metrics", () => {
       clientsPerMatch: { demo: 2 },
       isSimulatorLeader: true,
       uptime: expect.any(Number),
+      moderation: {
+        layerAvailability: { keyword: true, llm: expect.any(Boolean) },
+        llmProvider: expect.any(String),
+        blockedCount: expect.any(Number),
+        skippedCheckCount: expect.any(Number),
+      },
     });
+    expect(response.body.moderation).toHaveProperty("lastLlmSuccessAt");
   });
 
   it("includes current demo simulator metrics", async () => {

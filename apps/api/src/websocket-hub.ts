@@ -207,6 +207,27 @@ export class WebSocketHub {
       socket.on("pong", () => {
         client.alive = true;
       });
+      socket.on("message", (data) => {
+        let isChatMessage = false;
+        try {
+          const parsed: unknown = JSON.parse(data.toString());
+          isChatMessage =
+            typeof parsed === "object" &&
+            parsed !== null &&
+            "type" in parsed &&
+            parsed.type === "chat";
+        } catch {
+          return;
+        }
+        if (!isChatMessage || socket.readyState !== WebSocket.OPEN) return;
+        socket.send(
+          JSON.stringify({
+            type: "error",
+            error: "chat_over_websocket_unsupported",
+            message: "Send chat through the authenticated chat API.",
+          }),
+        );
+      });
       socket.on("close", (code, reason) => {
         console.info("WebSocket client closed", {
           matchId,

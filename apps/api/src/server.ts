@@ -4,13 +4,19 @@ import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { createApp } from "./app.js";
 import { PostgresAuthRepository } from "./auth-repository.js";
-import { CHAT_MODERATION_TIMEOUT_MS } from "./chat-moderation.js";
+import {
+  assertModerationProviderAllowed,
+  CHAT_MODERATION_TIMEOUT_MS,
+  configureModerationLayer,
+} from "./chat-moderation.js";
 import { PostgresChatRepository } from "./chat-repository.js";
+import { PostgresChatModerationRepository } from "./chat-moderation-repository.js";
 import { RedisSlidingWindowRateLimiter } from "./chat-rate-limiter.js";
 import { createOriginAllowlist } from "./cors.js";
 import {
   createGroqFallbackProvider,
   createLLMProvider,
+  type LLMProvider,
 } from "./llm-provider.js";
 import { LLMRequestCoordinator } from "./llm-request-coordinator.js";
 import { CommentaryService } from "./commentary-service.js";
@@ -38,6 +44,27 @@ const llmTimeoutMs = Number(
   process.env.LLM_TIMEOUT_MS ?? CHAT_MODERATION_TIMEOUT_MS,
 );
 const instanceId = process.env.INSTANCE_ID ?? randomUUID();
+const llmProviderName = process.env.LLM_PROVIDER ?? "mock";
+const hasSelectedLlmKey =
+  llmProviderName === "gemini"
+    ? Boolean(
+        process.env.GEMINI_API_KEY?.trim() || process.env.LLM_API_KEY?.trim(),
+      )
+    : llmProviderName === "groq"
+      ? Boolean(
+          process.env.GROQ_API_KEY?.trim() || process.env.LLM_API_KEY?.trim(),
+        )
+      : false;
+
+if (!hasSelectedLlmKey) {
+  console.warn(
+    "No real LLM key configured; only the keyword layer is available for moderation.",
+  );
+}
+assertModerationProviderAllowed(process.env.NODE_ENV, llmProviderName);
+if (!["mock", "gemini", "groq"].includes(llmProviderName)) {
+  throw new Error(`Unsupported LLM_PROVIDER: ${llmProviderName}`);
+}
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL must be configured");
@@ -73,11 +100,26 @@ const pushService = new WebPushService(pushSubscriptionRepository, {
 });
 const predictionRepository = new PostgresPredictionRepository(pool);
 const chatRepository = new PostgresChatRepository(pool);
-const llmProvider = new LLMRequestCoordinator(createLLMProvider(), {
+const moderationRepository = new PostgresChatModerationRepository(pool);
+const unavailableProvider: LLMProvider = {
+  classify: async () => {
+    throw new Error("No LLM moderation key is configured");
+  },
+  generate: async () => {
+    throw new Error("No LLM provider key is configured");
+  },
+};
+const primaryProvider = hasSelectedLlmKey
+  ? createLLMProvider(llmProviderName)
+  : llmProviderName === "mock"
+    ? createLLMProvider("mock")
+    : unavailableProvider;
+const llmProvider = new LLMRequestCoordinator(primaryProvider, {
   fallbackProvider: createGroqFallbackProvider(),
-  primaryName: process.env.LLM_PROVIDER ?? "mock",
+  primaryName: llmProviderName,
   fallbackName: "Groq",
 });
+configureModerationLayer(hasSelectedLlmKey, llmProviderName);
 const commentaryService = new CommentaryService(
   llmProvider,
   matchRepository,
@@ -118,6 +160,9 @@ const app = createApp({
     repository: chatRepository,
     rateLimiter: new RedisSlidingWindowRateLimiter(redisPublisher),
     provider: llmProvider,
+    moderationProvider: hasSelectedLlmKey ? llmProvider : null,
+    moderationRepository,
+    providerName: llmProviderName,
     publisher: redisPublisher,
     moderationTimeoutMs: llmTimeoutMs,
   },

@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireRole } from "./auth.js";
-import { moderateChatMessage } from "./chat-moderation.js";
+import { moderateMessage } from "./chat-moderation.js";
+import type { ChatModerationRepository } from "./chat-moderation-repository.js";
 import { AskService } from "./ask-service.js";
 import type { ChatRepository } from "./chat-repository.js";
 import type { ChatRateLimiter } from "./chat-rate-limiter.js";
@@ -31,7 +32,10 @@ export interface ChatDependencies {
   repository: ChatRepository;
   rateLimiter: ChatRateLimiter;
   provider: LLMProvider;
+  moderationProvider?: LLMProvider | null;
   publisher: ChatPublisher;
+  moderationRepository?: ChatModerationRepository;
+  providerName?: string;
   moderationTimeoutMs?: number;
 }
 
@@ -270,16 +274,37 @@ export const createMatchesRouter = (
     "/:id/chat",
     authenticate(jwtSecret),
     async (request, response, next) => {
-      const parsed = chatSchema.safeParse(request.body);
-      if (!parsed.success) {
-        response.status(400).json({ error: "Invalid chat message" });
-        return;
-      }
       if (!chat) {
         response.status(503).json({ error: "Chat is unavailable" });
         return;
       }
       try {
+        const userId = request.authUser!.id;
+        const rateLimit = await chat.rateLimiter.consume(userId);
+        const mute = await chat.moderationRepository?.getActiveMute(userId);
+        if (mute) {
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((mute.mutedUntil.getTime() - Date.now()) / 1000),
+          );
+          response.set("Retry-After", String(retryAfterSeconds));
+          response.status(429).json({
+            error: "chat_muted",
+            message:
+              "Chat is muted for 5 minutes after repeated blocked messages.",
+          });
+          return;
+        }
+        if (!rateLimit.allowed) {
+          response.set("Retry-After", String(rateLimit.retryAfterSeconds ?? 1));
+          response.status(429).json({ error: "Too many chat messages" });
+          return;
+        }
+        const parsed = chatSchema.safeParse(request.body);
+        if (!parsed.success) {
+          response.status(400).json({ error: "Invalid chat message" });
+          return;
+        }
         const matchId = request.params.id;
         if (typeof matchId !== "string") {
           response.status(400).json({ error: "Invalid match id" });
@@ -290,21 +315,22 @@ export const createMatchesRouter = (
           response.status(404).json({ error: "Match not found" });
           return;
         }
-        const rateLimit = await chat.rateLimiter.consume(request.authUser!.id);
-        if (!rateLimit.allowed) {
-          response.set("Retry-After", String(rateLimit.retryAfterSeconds ?? 1));
-          response.status(429).json({ error: "Too many chat messages" });
-          return;
-        }
 
-        const moderation = await moderateChatMessage(
+        const moderation = await moderateMessage(
           parsed.data.text,
-          chat.provider,
-          chat.moderationTimeoutMs,
+          chat.moderationProvider === null
+            ? undefined
+            : (chat.moderationProvider ?? chat.provider),
+          {
+            userId,
+            eventWriter: chat.moderationRepository,
+            providerName: chat.providerName,
+            timeoutMs: chat.moderationTimeoutMs,
+          },
         );
         if (moderation.abusive) {
           response.status(422).json({
-            error: "Message rejected",
+            error: "message_blocked",
             reason: moderation.reason || "Message violates chat guidelines.",
           });
           return;

@@ -488,6 +488,29 @@ describe("WebSocketHub integration", () => {
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });
 
+  it("rejects client-originated chat frames instead of broadcasting them", async () => {
+    const repository = new MemoryMatchRepository();
+    const fixture = await startHub(repository);
+    const sender = await connect(fixture.url);
+    const observer = await connect(fixture.url);
+
+    sender.socket.send(JSON.stringify({ type: "chat", text: "abusive text" }));
+    await waitFor(() => sender.messages.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(sender.messages[0]).toEqual({
+      type: "error",
+      error: "chat_over_websocket_unsupported",
+      message: "Send chat through the authenticated chat API.",
+    });
+    expect(observer.messages).toHaveLength(0);
+
+    await closeFixture(fixture.hub, fixture.server, [
+      sender.socket,
+      observer.socket,
+    ]);
+  });
+
   it("broadcasts commentary and innings summaries to connected match clients", async () => {
     const repository = new MemoryMatchRepository();
     const fixture = await startHub(repository);
