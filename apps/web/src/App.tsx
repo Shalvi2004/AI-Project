@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import {
@@ -52,6 +52,9 @@ const iconPaths: Record<string, string> = {
   spark:
     "m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3ZM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z",
   arrow: "M5 12h14m-6-6 6 6-6 6",
+  mic: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 11v1a7 7 0 0 1-14 0v-1m7 8v3m-4 0h8",
+  volume: "M11 5 6 9H3v6h3l5 4V5Zm4 4a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12",
+  mute: "M11 5 6 9H3v6h3l5 4V5Zm5 4 5 6m0-6-5 6",
   lock: "M6 10V7a6 6 0 0 1 12 0v3m-13 0h14v11H5V10Zm7 4v3",
   settings:
     "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0-5v2m0 14v2m9-9h-2M5 12H3m15.4-6.4-1.4 1.4M7 17l-1.4 1.4m12.8 0L17 17M7 7 5.6 5.6",
@@ -73,6 +76,36 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
       <path d={iconPaths[name] ?? iconPaths.cricket} />
     </svg>
   );
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  [index: number]: { transcript: string };
+}
+
+interface SpeechRecognitionEventLike extends Event {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike extends Event {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+declare global {
+  interface Window {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  }
 }
 
 function Brand() {
@@ -792,6 +825,10 @@ function MatchCentre({
   const [answer, setAnswer] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speechStatus, setSpeechStatus] = useState("");
+  const [speechMuted, setSpeechMuted] = useState(true);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [secondsToNextBall, setSecondsToNextBall] = useState(3);
 
   useEffect(() => {
@@ -1071,9 +1108,12 @@ function MatchCentre({
     }
   };
 
-  const askMatch = async (event?: FormEvent<HTMLFormElement>) => {
+  const askMatch = async (
+    event?: FormEvent<HTMLFormElement>,
+    question = askQuestion,
+  ) => {
     event?.preventDefault();
-    if (!askQuestion.trim() || asking) return;
+    if (!question.trim() || asking) return;
     setAsking(true);
     setAskError(null);
     setAnswer(null);
@@ -1082,7 +1122,7 @@ function MatchCentre({
         `/api/matches/${match.id}/ask`,
         {
           method: "POST",
-          body: JSON.stringify({ question: askQuestion.trim() }),
+          body: JSON.stringify({ question: question.trim() }),
         },
       );
       setAnswer(result.answer);
@@ -1093,6 +1133,70 @@ function MatchCentre({
     } finally {
       setAsking(false);
     }
+  };
+
+  const recognitionConstructor =
+    window.SpeechRecognition ?? window.webkitSpeechRecognition;
+
+  useEffect(
+    () => () => {
+      recognitionRef.current?.stop();
+      window.speechSynthesis?.cancel();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (
+      !answer ||
+      speechMuted ||
+      !("speechSynthesis" in window) ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      return;
+    }
+
+    const synthesis = window.speechSynthesis;
+    synthesis.cancel();
+    synthesis.speak(new SpeechSynthesisUtterance(answer));
+    return () => synthesis.cancel();
+  }, [answer, speechMuted]);
+
+  const startVoiceQuestion = () => {
+    if (!recognitionConstructor || listening || asking) return;
+    setAskError(null);
+    setSpeechStatus("Listening. Speak your question.");
+    const recognition = new recognitionConstructor();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .filter((result) => result.isFinal)
+        .map((result) => result[0].transcript)
+        .join(" ")
+        .trim();
+      if (!transcript) return;
+      setAskQuestion(transcript);
+      setSpeechStatus("Question recognized. Getting an answer.");
+      void askMatch(undefined, transcript);
+      recognition.stop();
+    };
+    recognition.onerror = (event) => {
+      const message =
+        event.error === "not-allowed" || event.error === "service-not-allowed"
+          ? "Microphone access was denied. Allow microphone access and try again."
+          : event.error === "no-speech"
+            ? "No speech was heard. Please try speaking again."
+            : event.error === "network"
+              ? "Voice recognition is unavailable due to a network problem. Please try again."
+              : "Voice recognition couldn’t start. Please try again.";
+      setSpeechStatus(message);
+      setListening(false);
+    };
+    recognition.onend = () => setListening(false);
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
   };
 
   return (
@@ -1618,6 +1722,42 @@ function MatchCentre({
                 placeholder="Who’s scored the most?"
                 value={askQuestion}
               />
+              {recognitionConstructor && (
+                <button
+                  aria-label="Ask by voice"
+                  aria-pressed={listening}
+                  className={`ask-mic-button${listening ? " is-listening" : ""}`}
+                  disabled={asking}
+                  onClick={() => {
+                    if (listening) {
+                      recognitionRef.current?.stop();
+                      setListening(false);
+                      setSpeechStatus("Listening stopped.");
+                    } else {
+                      startVoiceQuestion();
+                    }
+                  }}
+                  type="button"
+                >
+                  <Icon name="mic" size={17} />
+                </button>
+              )}
+              {"speechSynthesis" in window &&
+                typeof SpeechSynthesisUtterance !== "undefined" && (
+                  <button
+                    aria-label={
+                      speechMuted
+                        ? "Enable spoken answers"
+                        : "Mute spoken answers"
+                    }
+                    aria-pressed={!speechMuted}
+                    className="ask-speech-toggle"
+                    onClick={() => setSpeechMuted((muted) => !muted)}
+                    type="button"
+                  >
+                    <Icon name={speechMuted ? "mute" : "volume"} size={17} />
+                  </button>
+                )}
               <button
                 aria-label="Ask question"
                 disabled={!askQuestion.trim() || asking}
@@ -1626,6 +1766,11 @@ function MatchCentre({
                 <Icon name="arrow" size={17} />
               </button>
             </form>
+            {speechStatus && (
+              <p className="ask-speech-status" aria-live="polite" role="status">
+                {speechStatus}
+              </p>
+            )}
             {asking && (
               <p className="ask-response" role="status">
                 Checking the scorecard…

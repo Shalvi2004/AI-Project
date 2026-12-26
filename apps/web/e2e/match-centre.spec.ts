@@ -14,6 +14,28 @@ const match = {
   status: "live",
 };
 
+interface MockSpeechRecognition {
+  lang: string;
+  onresult:
+    | ((event: {
+        results: ArrayLike<{
+          isFinal: boolean;
+          0: { transcript: string };
+        }>;
+      }) => void)
+    | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+declare global {
+  interface Window {
+    mockSpeechRecognition?: MockSpeechRecognition;
+  }
+}
+
 const innings = (runs: number) => ({
   innings: 1,
   runs,
@@ -110,6 +132,81 @@ test("fans can create an account", async ({ page }) => {
   await expect(page.getByText("No matches just yet")).toBeVisible();
   await expect(page.getByText("Asha")).toBeVisible();
   await expect(page).toHaveURL("/");
+});
+
+test("fans can ask the match a question by voice", async ({ page }) => {
+  let submittedQuestion: string | undefined;
+  await page.addInitScript(() => {
+    class MockSpeechRecognition {
+      lang = "";
+      onresult: MockSpeechRecognition["onresult"] = null;
+      onerror: MockSpeechRecognition["onerror"] = null;
+      onend: MockSpeechRecognition["onend"] = null;
+
+      constructor() {
+        window.mockSpeechRecognition = this;
+      }
+
+      start() {}
+
+      stop() {
+        this.onend?.();
+      }
+    }
+
+    Object.defineProperty(window, "SpeechRecognition", {
+      value: MockSpeechRecognition,
+    });
+  });
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/matches") {
+      await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/matches/demo/balls") {
+      await respond(route, { balls: [] });
+    } else if (url.pathname === "/api/matches/demo/scorecard") {
+      await respond(route, { match_id: "demo", innings: [innings(100)] });
+    } else if (url.pathname === "/api/matches/demo/leaderboard") {
+      await respond(route, { leaderboard: [] });
+    } else if (url.pathname === "/api/matches/demo/chat") {
+      await respond(route, { messages: [] });
+    } else if (url.pathname === "/api/matches/demo/predictions") {
+      await respond(route, { predictions: [] });
+    } else if (url.pathname === "/api/matches/demo/ask") {
+      submittedQuestion = route.request().postDataJSON().question;
+      await respond(route, { answer: "Aarav Patel scored the most." });
+    } else {
+      await respond(route, { error: "Not found" }, 404);
+    }
+  });
+  await page.routeWebSocket("**/ws?*", () => {});
+  await page.goto("/match/demo");
+
+  await page.getByRole("button", { name: "Ask by voice" }).click();
+  await expect(page.locator(".ask-speech-status")).toContainText(
+    "Listening. Speak your question.",
+  );
+  await expect
+    .poll(() => page.evaluate(() => window.mockSpeechRecognition?.lang))
+    .toBe("en-IN");
+  await page.evaluate(() => {
+    window.mockSpeechRecognition?.onresult?.({
+      results: [
+        {
+          isFinal: true,
+          0: { transcript: "Who scored the most?" },
+        },
+      ],
+    });
+  });
+
+  await expect(page.getByLabel("Ask the match a question")).toHaveValue(
+    "Who scored the most?",
+  );
+  await expect(page.locator(".ask-response")).toContainText(
+    "Aarav Patel scored the most.",
+  );
+  expect(submittedQuestion).toBe("Who scored the most?");
 });
 
 test("the scoreboard refreshes when a live ball arrives", async ({ page }) => {

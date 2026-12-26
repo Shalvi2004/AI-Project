@@ -1706,6 +1706,28 @@ button:disabled {
   background: var(--lime);
 }
 
+.ask-form .ask-mic-button,
+.ask-form .ask-speech-toggle {
+  color: #21432e;
+  background: #edf3e8;
+}
+
+.ask-form .ask-mic-button.is-listening {
+  color: #fff;
+  background: #b94b3d;
+}
+
+.ask-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.ask-speech-status {
+  padding: 7px 2px 0;
+  color: #d5e3d2 !important;
+  font-size: 10px !important;
+}
+
 .ask-response,
 .ask-error {
   padding: 9px 10px;
