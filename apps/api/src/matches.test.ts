@@ -70,6 +70,10 @@ class MemoryMatchRepository implements MatchRepository {
     return balls.filter((ball) => ball.seq > since);
   }
 
+  async getLatestBall() {
+    return balls[balls.length - 1];
+  }
+
   async getCurrentCycleBalls() {
     return balls;
   }

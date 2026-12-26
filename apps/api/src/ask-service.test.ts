@@ -26,6 +26,7 @@ const repository: MatchRepository = {
   listMatches: async () => [],
   getMatchById: async () => undefined,
   getBalls: async () => balls,
+  getLatestBall: async () => undefined,
   getCurrentCycleBalls: async () => balls,
   appendBall: async () => {
     throw new Error("Ball insertion is not configured");

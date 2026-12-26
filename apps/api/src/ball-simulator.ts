@@ -29,6 +29,7 @@ export interface SimulationLeaderLock {
   tryAcquire(): Promise<boolean>;
   renew(): Promise<boolean>;
   release(): Promise<void>;
+  tryAcquireWatchdogExitPermit(cooldownMs: number): Promise<boolean>;
 }
 
 const batters = [
@@ -56,6 +57,11 @@ const scorecards = new ScorecardService();
 export const DEFAULT_SIMULATION_INTERVAL_MS = 3000;
 export const MIN_SIMULATION_INTERVAL_MS = 250;
 export const MAX_SIMULATION_INTERVAL_MS = 60000;
+export const SIMULATION_WATCHDOG_STARTUP_GRACE_MS = 60000;
+export const SIMULATION_WATCHDOG_EXIT_COOLDOWN_MS = 120000;
+export const SIMULATION_WATCHDOG_MIN_STALL_MS = 30000;
+const SIMULATION_WATCHDOG_CHECK_INTERVAL_MS = 1000;
+const SIMULATION_WATCHDOG_INTERVAL_FACTOR = 5;
 
 const getNextDelivery = (random: () => number) => {
   const roll = random();
@@ -113,6 +119,12 @@ export class BallSimulator {
   private releaseLeaderLock: (() => Promise<void>) | undefined;
   private leaderLeaseExpiresAt: number | undefined;
   private renewalInterval: ReturnType<typeof setInterval> | undefined;
+  private watchdogInterval: ReturnType<typeof setInterval> | undefined;
+  private startedAt: number | undefined;
+  private lastBallAt: number | undefined;
+  private lastWatchdogExitAt = 0;
+  private checkingWatchdog = false;
+  private watchdogExitInProgress = false;
   private ticking = false;
   private closed = false;
 
@@ -126,6 +138,8 @@ export class BallSimulator {
     private readonly commentaryService?: CommentaryService,
     private readonly inningsSummaryService?: InningsSummaryService,
     private readonly leaderLock?: SimulationLeaderLock,
+    private readonly exitProcess: (code: number) => void = (code) =>
+      process.exit(code),
   ) {
     if (
       !Number.isInteger(initialIntervalMs) ||
@@ -139,10 +153,16 @@ export class BallSimulator {
   }
 
   async initialize(): Promise<void> {
-    this.state = await this.repository.ensureSimulationState(
+    const state = await this.repository.ensureSimulationState(
       this.matchId,
       this.initialIntervalMs,
     );
+    this.state = { ...state, is_running: true };
+    if (!state.is_running) {
+      await this.repository.updateSimulationState(this.state);
+    }
+    const latestBall = await this.repository.getLatestBall(this.matchId);
+    this.lastBallAt = latestBall?.createdAt ?? Date.now();
     await this.acquireLeaderLock();
     if (this.leaderLock) {
       this.renewalInterval = setInterval(
@@ -153,6 +173,13 @@ export class BallSimulator {
       );
       this.renewalInterval.unref();
     }
+    this.startedAt = Date.now();
+    this.watchdogInterval = setInterval(() => {
+      void this.checkWatchdog().catch((error: unknown) => {
+        console.error("Demo match simulation watchdog failed", error);
+      });
+    }, SIMULATION_WATCHDOG_CHECK_INTERVAL_MS);
+    this.watchdogInterval.unref();
     this.schedule();
   }
 
@@ -304,6 +331,7 @@ export class BallSimulator {
 
       if (!this.isLeader) return;
       const storedBall = await this.repository.appendBall(this.matchId, ball);
+      this.lastBallAt = storedBall.createdAt ?? Date.now();
       await this.publisher.publish(
         `match:${this.matchId}`,
         JSON.stringify({
@@ -378,6 +406,8 @@ export class BallSimulator {
     this.clearTimer();
     if (this.renewalInterval) clearInterval(this.renewalInterval);
     this.renewalInterval = undefined;
+    if (this.watchdogInterval) clearInterval(this.watchdogInterval);
+    this.watchdogInterval = undefined;
     const wasLeader = this.isLeader;
     try {
       await this.releaseLeaderLock?.();
@@ -438,6 +468,68 @@ export class BallSimulator {
     this.state = await this.repository.getSimulationState(this.matchId);
     if (this.isLeader && this.state?.is_running) {
       await this.tickNow();
+    }
+  }
+
+  private async checkWatchdog(): Promise<void> {
+    if (
+      this.checkingWatchdog ||
+      this.watchdogExitInProgress ||
+      !this.isLeader ||
+      !this.state?.is_running ||
+      this.startedAt === undefined ||
+      this.lastBallAt === undefined
+    ) {
+      return;
+    }
+    this.checkingWatchdog = true;
+    try {
+      const now = Date.now();
+      const stallThreshold = Math.max(
+        SIMULATION_WATCHDOG_MIN_STALL_MS,
+        this.state.interval_ms * SIMULATION_WATCHDOG_INTERVAL_FACTOR,
+      );
+      if (
+        now - this.startedAt < SIMULATION_WATCHDOG_STARTUP_GRACE_MS ||
+        now - this.lastBallAt < stallThreshold ||
+        now - this.lastWatchdogExitAt < SIMULATION_WATCHDOG_EXIT_COOLDOWN_MS
+      ) {
+        return;
+      }
+      if (
+        this.leaderLock &&
+        !(await this.leaderLock.tryAcquireWatchdogExitPermit(
+          SIMULATION_WATCHDOG_EXIT_COOLDOWN_MS,
+        ))
+      ) {
+        return;
+      }
+
+      this.lastWatchdogExitAt = now;
+      this.watchdogExitInProgress = true;
+      const instanceId = this.leaderLock?.instanceId ?? "unknown";
+      console.error("Simulation watchdog exiting stalled leader", {
+        matchId: this.matchId,
+        instanceId,
+        reason: "no_ball_progress",
+        stallThresholdMs: stallThreshold,
+        lastBallAt: this.lastBallAt,
+      });
+      try {
+        await this.close();
+      } catch (error) {
+        console.error(
+          "Failed to release simulation leadership before watchdog exit",
+          {
+            matchId: this.matchId,
+            instanceId,
+            error,
+          },
+        );
+      }
+      this.exitProcess(1);
+    } finally {
+      this.checkingWatchdog = false;
     }
   }
 

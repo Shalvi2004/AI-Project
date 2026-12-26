@@ -86,6 +86,10 @@ class MemoryMatchRepository
         });
   }
 
+  async getLatestBall() {
+    return this.balls[this.balls.length - 1];
+  }
+
   async getCurrentCycleBalls() {
     return this.balls;
   }

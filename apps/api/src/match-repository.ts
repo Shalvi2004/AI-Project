@@ -35,6 +35,7 @@ export interface MatchRepository {
     since: number,
     includeCommentary?: boolean,
   ): Promise<ScorecardBall[]>;
+  getLatestBall(matchId: string): Promise<ScorecardBall | undefined>;
   getCurrentCycleBalls(matchId: string): Promise<ScorecardBall[]>;
   appendBall(matchId: string, ball: NewBall): Promise<ScorecardBall>;
 }
@@ -128,6 +129,21 @@ export class PostgresMatchRepository
       [matchId, since],
     );
     return result.rows;
+  }
+
+  async getLatestBall(matchId: string): Promise<ScorecardBall | undefined> {
+    const result = await this.pool.query<BallRow>(
+      `SELECT seq,
+              floor(extract(epoch FROM created_at) * 1000)::double precision AS "createdAt",
+              innings, over, ball_in_over, batter, bowler, runs_bat,
+              extra_type, extra_runs, is_legal, wicket_type, player_out
+       FROM balls
+       WHERE match_id = $1
+       ORDER BY seq DESC
+       LIMIT 1`,
+      [matchId],
+    );
+    return result.rows[0];
   }
 
   async getCurrentCycleBalls(matchId: string): Promise<ScorecardBall[]> {

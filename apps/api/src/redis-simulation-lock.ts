@@ -23,6 +23,7 @@ export interface RedisSimulationLockClient {
 
 export class RedisSimulationLock implements SimulationLeaderLock {
   private readonly key: string;
+  private readonly watchdogExitKey: string;
 
   constructor(
     private readonly redis: RedisSimulationLockClient,
@@ -36,6 +37,7 @@ export class RedisSimulationLock implements SimulationLeaderLock {
       );
     }
     this.key = `simulation:leader:${matchId}`;
+    this.watchdogExitKey = `simulation:watchdog-exit:${matchId}`;
   }
 
   async tryAcquire(): Promise<boolean> {
@@ -62,5 +64,16 @@ export class RedisSimulationLock implements SimulationLeaderLock {
 
   async release(): Promise<void> {
     await this.redis.eval(RELEASE_SCRIPT, 1, this.key, this.instanceId);
+  }
+
+  async tryAcquireWatchdogExitPermit(cooldownMs: number): Promise<boolean> {
+    const result = await this.redis.set(
+      this.watchdogExitKey,
+      this.instanceId,
+      "PX",
+      cooldownMs,
+      "NX",
+    );
+    return result === "OK";
   }
 }

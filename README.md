@@ -59,9 +59,14 @@ return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
 ## Live demo match and WebSockets
 
 The `demo` T20 match is seeded by the API migration. Its ball simulator starts
-automatically, persists its running state and speed in PostgreSQL, and resumes
-from stored deliveries after an API restart. A renewable Redis lease ensures
-only one API instance runs the simulator at a time. `GET /api/metrics` reports
+automatically on API startup, persists its speed in PostgreSQL, and resumes from
+stored deliveries after an API restart. An admin pause applies only until the
+next API restart. A renewable Redis lease ensures only one API instance runs the
+simulator at a time; lock acquisition keeps retrying, and stale leases expire
+after 10 seconds. A watchdog exits a stalled leader with a non-zero code after
+60 seconds of startup grace and no ball progress for at least the larger of 30
+seconds or five configured tick intervals. Watchdog exits are limited to one
+per two minutes across restarts. `GET /api/metrics` reports
 the instance ID, connected WebSocket clients, simulator leadership, and uptime.
 Set `SIMULATION_INTERVAL_MS`
 (250–60000, default `3000`) to configure the initial tick speed. An admin can

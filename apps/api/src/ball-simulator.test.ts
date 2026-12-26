@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BallSimulator, type BallPublisher } from "./ball-simulator.js";
 import { CommentaryService } from "./commentary-service.js";
 import { InningsSummaryService } from "./innings-summary-service.js";
@@ -52,6 +52,10 @@ class MemoryMatchRepository
     return this.balls.filter((ball) => ball.seq > since);
   }
 
+  async getLatestBall() {
+    return this.balls[this.balls.length - 1];
+  }
+
   async getCurrentCycleBalls() {
     return this.balls.filter((ball) => ball.seq >= this.state.cycle_start_seq);
   }
@@ -95,41 +99,47 @@ class MemoryMatchRepository
 }
 
 class MemoryRedis implements RedisSimulationLockClient {
-  private entry: { value: string; expiresAt: number } | undefined;
+  private readonly entries = new Map<
+    string,
+    { value: string; expiresAt: number }
+  >();
 
   async set(
-    _key: string,
+    key: string,
     value: string,
     _expiryMode: "PX",
     milliseconds: number,
-    _existenceMode: "NX",
+    existenceMode: "NX",
   ): Promise<"OK" | null> {
-    if (this.entry && this.entry.expiresAt <= Date.now()) {
-      this.entry = undefined;
+    const entry = this.entries.get(key);
+    if (entry && entry.expiresAt <= Date.now()) {
+      this.entries.delete(key);
     }
-    if (this.entry) return null;
-    this.entry = { value, expiresAt: Date.now() + milliseconds };
+    if (existenceMode === "NX" && this.entries.has(key)) return null;
+    this.entries.set(key, { value, expiresAt: Date.now() + milliseconds });
     return "OK";
   }
 
   async eval(
     script: string,
     _numberOfKeys: number,
-    _key: string | number,
+    key: string | number,
     owner: string | number,
     milliseconds?: string | number,
   ): Promise<number> {
-    if (!this.entry || this.entry.expiresAt <= Date.now()) {
-      this.entry = undefined;
+    const redisKey = String(key);
+    const entry = this.entries.get(redisKey);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      this.entries.delete(redisKey);
       return 0;
     }
-    if (this.entry.value !== owner) return 0;
+    if (entry.value !== owner) return 0;
     if (script.includes("pexpire")) {
-      this.entry.expiresAt = Date.now() + Number(milliseconds);
+      entry.expiresAt = Date.now() + Number(milliseconds);
       return 1;
     }
     if (script.includes("del")) {
-      this.entry = undefined;
+      this.entries.delete(redisKey);
       return 1;
     }
     throw new Error("Unexpected Redis lock script");
@@ -137,6 +147,26 @@ class MemoryRedis implements RedisSimulationLockClient {
 }
 
 describe("BallSimulator", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("starts running after a previously paused state is loaded", async () => {
+    const repository = new MemoryMatchRepository();
+    repository.state.is_running = false;
+    const simulator = new BallSimulator(repository, {
+      publish: async () => undefined,
+    });
+
+    await simulator.initialize();
+    try {
+      expect(repository.state.is_running).toBe(true);
+      expect((await simulator.getState()).is_running).toBe(true);
+    } finally {
+      await simulator.close();
+    }
+  });
+
   it("elects one Redis leader and transfers leadership after shutdown", async () => {
     const repository = new MemoryMatchRepository();
     const redis = new MemoryRedis();
@@ -195,6 +225,51 @@ describe("BallSimulator", () => {
     } finally {
       await Promise.all([leader.close(), contender.close()]);
     }
+  });
+
+  it("exits a stalled leader only after grace and stall limits, releasing its lock", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const repository = new MemoryMatchRepository();
+    repository.state.interval_ms = 60000;
+    repository.getBalls = async () => new Promise(() => undefined);
+    const redis = new MemoryRedis();
+    const exitCodes: number[] = [];
+    const simulator = new BallSimulator(
+      repository,
+      { publish: async () => undefined },
+      "demo",
+      60000,
+      Math.random,
+      undefined,
+      undefined,
+      undefined,
+      new RedisSimulationLock(redis, "demo", "watchdog-test"),
+      (code) => exitCodes.push(code),
+    );
+
+    await simulator.initialize();
+    await vi.advanceTimersByTimeAsync(299000);
+    expect(exitCodes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(exitCodes).toEqual([1]);
+    expect(simulator.isLeader).toBe(false);
+    expect(
+      await new RedisSimulationLock(redis, "demo", "replacement").tryAcquire(),
+    ).toBe(true);
+  });
+
+  it("limits watchdog exits across lock instances to one per cooldown", async () => {
+    vi.useFakeTimers();
+    const redis = new MemoryRedis();
+    const first = new RedisSimulationLock(redis, "demo", "api1");
+    const second = new RedisSimulationLock(redis, "demo", "api2");
+
+    expect(await first.tryAcquireWatchdogExitPermit(120000)).toBe(true);
+    expect(await second.tryAcquireWatchdogExitPermit(120000)).toBe(false);
+    await vi.advanceTimersByTimeAsync(120001);
+    expect(await second.tryAcquireWatchdogExitPermit(120000)).toBe(true);
   });
 
   it("progresses legal balls across overs and publishes only after persistence", async () => {
