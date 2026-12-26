@@ -38,6 +38,7 @@ class MemoryMatchRepository
     is_running: true,
     interval_ms: 3000,
     cycle_start_seq: 1,
+    speed_reverts_at: null,
   };
 
   async listMatches() {
@@ -93,6 +94,22 @@ class MemoryMatchRepository
     this.state = state;
   }
 
+  async revertExpiredSimulationSpeed(
+    _matchId: string,
+    defaultIntervalMs: number,
+  ) {
+    if (
+      this.state.speed_reverts_at &&
+      this.state.speed_reverts_at.getTime() <= Date.now()
+    ) {
+      this.state = {
+        ...this.state,
+        interval_ms: defaultIntervalMs,
+        speed_reverts_at: null,
+      };
+    }
+  }
+
   async tryAcquireSimulationLock() {
     return async () => undefined;
   }
@@ -103,6 +120,15 @@ class MemoryRedis implements RedisSimulationLockClient {
     string,
     { value: string; expiresAt: number }
   >();
+
+  async get(key: string) {
+    const entry = this.entries.get(key);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      this.entries.delete(key);
+      return null;
+    }
+    return entry.value;
+  }
 
   async set(
     key: string,
@@ -154,6 +180,8 @@ describe("BallSimulator", () => {
   it("starts running after a previously paused state is loaded", async () => {
     const repository = new MemoryMatchRepository();
     repository.state.is_running = false;
+    repository.state.interval_ms = 1000;
+    repository.state.speed_reverts_at = new Date(Date.now() + 1000);
     const simulator = new BallSimulator(repository, {
       publish: async () => undefined,
     });
@@ -161,7 +189,32 @@ describe("BallSimulator", () => {
     await simulator.initialize();
     try {
       expect(repository.state.is_running).toBe(true);
+      expect(repository.state.interval_ms).toBe(3000);
+      expect(repository.state.speed_reverts_at).toBeNull();
       expect((await simulator.getState()).is_running).toBe(true);
+    } finally {
+      await simulator.close();
+    }
+  });
+
+  it("reverts a temporary speed change after ten minutes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const repository = new MemoryMatchRepository();
+    const simulator = new BallSimulator(repository, {
+      publish: async () => undefined,
+    });
+    await simulator.initialize();
+    try {
+      await simulator.setSpeed(250);
+      expect(repository.state.interval_ms).toBe(250);
+      expect(repository.state.speed_reverts_at).toEqual(
+        new Date("2026-01-01T00:10:00Z"),
+      );
+
+      vi.setSystemTime(new Date("2026-01-01T00:10:00Z"));
+      expect((await simulator.getState()).interval_ms).toBe(3000);
+      expect(repository.state.speed_reverts_at).toBeNull();
     } finally {
       await simulator.close();
     }
@@ -175,7 +228,7 @@ describe("BallSimulator", () => {
       repository,
       publisher,
       "demo",
-      60000,
+      3000,
       Math.random,
       undefined,
       undefined,
@@ -186,7 +239,7 @@ describe("BallSimulator", () => {
       repository,
       publisher,
       "demo",
-      60000,
+      3000,
       Math.random,
       undefined,
       undefined,
@@ -237,7 +290,7 @@ describe("BallSimulator", () => {
       repository,
       publisher,
       "demo",
-      60000,
+      3000,
       () => 0.94,
       undefined,
       undefined,
@@ -250,7 +303,7 @@ describe("BallSimulator", () => {
       repository,
       publisher,
       "demo",
-      60000,
+      3000,
       () => 0.94,
       undefined,
       undefined,
@@ -282,7 +335,7 @@ describe("BallSimulator", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const repository = new MemoryMatchRepository();
-    repository.state.interval_ms = 60000;
+    repository.state.interval_ms = 3000;
     repository.getBalls = async () => new Promise(() => undefined);
     const redis = new MemoryRedis();
     const exitCodes: number[] = [];
@@ -290,7 +343,7 @@ describe("BallSimulator", () => {
       repository,
       { publish: async () => undefined },
       "demo",
-      60000,
+      3000,
       Math.random,
       undefined,
       undefined,
@@ -300,7 +353,7 @@ describe("BallSimulator", () => {
     );
 
     await simulator.initialize();
-    await vi.advanceTimersByTimeAsync(299000);
+    await vi.advanceTimersByTimeAsync(59000);
     expect(exitCodes).toEqual([]);
     await vi.advanceTimersByTimeAsync(2000);
 

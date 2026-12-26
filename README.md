@@ -59,18 +59,22 @@ return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
 ## Live demo match and WebSockets
 
 The `demo` T20 match is seeded by the API migration. Its ball simulator starts
-automatically on API startup, persists its speed in PostgreSQL, and resumes from
-stored deliveries after an API restart. An admin pause applies only until the
-next API restart. A renewable Redis lease ensures only one API instance runs the
+automatically on API startup and resumes from stored deliveries after a restart.
+An admin pause applies only until the next API restart. Non-default admin speed
+changes revert to the configured default after 10 minutes and always reset on
+restart. The delivery interval is limited to 250-3000 ms (0.25-3 seconds), so
+the demo produces a ball at least every 3 seconds while running. Set
+`SIMULATION_INTERVAL_MS` (250-3000, default `3000`) to configure the default
+tick speed. A renewable Redis lease ensures only one API instance runs the
 simulator at a time; lock acquisition keeps retrying, and stale leases expire
 after 10 seconds. A watchdog exits a stalled leader with a non-zero code after
 60 seconds of startup grace and no ball progress for at least the larger of 30
 seconds or five configured tick intervals. Watchdog exits are limited to one
-per two minutes across restarts. `GET /api/metrics` reports
-the instance ID, connected WebSocket clients, simulator leadership, and uptime.
-Set `SIMULATION_INTERVAL_MS`
-(250–60000, default `3000`) to configure the initial tick speed. An admin can
-control the demo with `POST /api/matches/demo/simulate` and a bearer token:
+per two minutes across restarts. `GET /api/metrics` reports the instance ID,
+connected WebSocket clients, simulator leadership, uptime, and the simulator's
+running/paused state, interval, last-ball time, and leader instance ID. An
+admin can control the demo with `POST /api/matches/demo/simulate` and a bearer
+token; interval values outside the supported range return HTTP 422:
 
 - `{ "action": "start" }`
 - `{ "action": "stop" }`

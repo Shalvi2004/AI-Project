@@ -31,6 +31,15 @@ export interface SimulationLeaderLock {
   renew(): Promise<boolean>;
   release(): Promise<void>;
   tryAcquireWatchdogExitPermit(cooldownMs: number): Promise<boolean>;
+  getLeaderInstanceId?(): Promise<string | undefined>;
+}
+
+export interface SimulatorMetrics {
+  running: boolean;
+  paused: boolean;
+  intervalMs: number;
+  lastBallAt: number | null;
+  leaderInstanceId: string | null;
 }
 
 const batters = [
@@ -57,7 +66,8 @@ const scorecards = new ScorecardService();
 
 export const DEFAULT_SIMULATION_INTERVAL_MS = 3000;
 export const MIN_SIMULATION_INTERVAL_MS = 250;
-export const MAX_SIMULATION_INTERVAL_MS = 60000;
+export const MAX_SIMULATION_INTERVAL_MS = 3000;
+export const SIMULATION_SPEED_REVERT_DELAY_MS = 10 * 60 * 1000;
 export const SIMULATION_WATCHDOG_STARTUP_GRACE_MS = 60000;
 export const SIMULATION_WATCHDOG_EXIT_COOLDOWN_MS = 120000;
 export const SIMULATION_WATCHDOG_MIN_STALL_MS = 30000;
@@ -149,7 +159,7 @@ export class BallSimulator {
       initialIntervalMs > MAX_SIMULATION_INTERVAL_MS
     ) {
       throw new Error(
-        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms`,
+        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms (0.25 and 3 seconds)`,
       );
     }
   }
@@ -159,8 +169,17 @@ export class BallSimulator {
       this.matchId,
       this.initialIntervalMs,
     );
-    this.state = { ...state, is_running: true };
-    if (!state.is_running) {
+    this.state = {
+      ...state,
+      is_running: true,
+      interval_ms: this.initialIntervalMs,
+      speed_reverts_at: null,
+    };
+    if (
+      !state.is_running ||
+      state.interval_ms !== this.initialIntervalMs ||
+      state.speed_reverts_at !== null
+    ) {
       await this.repository.updateSimulationState(this.state);
     }
     const latestBall = await this.repository.getLatestBall(this.matchId);
@@ -194,10 +213,29 @@ export class BallSimulator {
   }
 
   async getState(): Promise<SimulationState> {
+    await this.repository.revertExpiredSimulationSpeed(
+      this.matchId,
+      this.initialIntervalMs,
+    );
     const state = await this.repository.getSimulationState(this.matchId);
     if (!state) throw new Error(`Simulation state missing for ${this.matchId}`);
     this.state = state;
     return state;
+  }
+
+  async getMetrics(): Promise<SimulatorMetrics> {
+    const state = await this.getState();
+    const lastBall = await this.repository.getLatestBall(this.matchId);
+    const leaderInstanceId =
+      (await this.leaderLock?.getLeaderInstanceId?.()) ??
+      (this.isLeader ? (this.leaderLock?.instanceId ?? null) : null);
+    return {
+      running: state.is_running,
+      paused: !state.is_running,
+      intervalMs: state.interval_ms,
+      lastBallAt: lastBall?.createdAt ?? null,
+      leaderInstanceId,
+    };
   }
 
   async start(): Promise<SimulationState> {
@@ -223,11 +261,15 @@ export class BallSimulator {
       intervalMs > MAX_SIMULATION_INTERVAL_MS
     ) {
       throw new Error(
-        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms`,
+        `Simulation interval must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms (0.25 and 3 seconds)`,
       );
     }
     const state = await this.getState();
     this.state = { ...state, interval_ms: intervalMs };
+    this.state.speed_reverts_at =
+      intervalMs === this.initialIntervalMs
+        ? null
+        : new Date(Date.now() + SIMULATION_SPEED_REVERT_DELAY_MS);
     await this.repository.updateSimulationState(this.state);
     if (this.releaseLeaderLock) this.schedule();
     return this.state;
@@ -238,9 +280,8 @@ export class BallSimulator {
     this.ticking = true;
     try {
       if (!this.isLeader) return;
-      const state = await this.repository.getSimulationState(this.matchId);
-      if (!state?.is_running) return;
-      this.state = state;
+      const state = await this.getState();
+      if (!state.is_running) return;
 
       const cycleBalls = await this.repository.getBalls(
         this.matchId,
@@ -484,8 +525,8 @@ export class BallSimulator {
     if (!this.isLeader) {
       await this.acquireLeaderLock();
     }
-    this.state = await this.repository.getSimulationState(this.matchId);
-    if (this.isLeader && this.state?.is_running) {
+    this.state = await this.getState();
+    if (this.isLeader && this.state.is_running) {
       await this.tickNow();
     }
   }

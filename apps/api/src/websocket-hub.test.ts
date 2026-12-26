@@ -63,6 +63,7 @@ class MemoryMatchRepository
     is_running: true,
     interval_ms: 3000,
     cycle_start_seq: 1,
+    speed_reverts_at: null,
   };
 
   async listMatches() {
@@ -115,6 +116,22 @@ class MemoryMatchRepository
 
   async updateSimulationState(state: SimulationState) {
     this.state = state;
+  }
+
+  async revertExpiredSimulationSpeed(
+    _matchId: string,
+    defaultIntervalMs: number,
+  ) {
+    if (
+      this.state.speed_reverts_at &&
+      this.state.speed_reverts_at.getTime() <= Date.now()
+    ) {
+      this.state = {
+        ...this.state,
+        interval_ms: defaultIntervalMs,
+        speed_reverts_at: null,
+      };
+    }
   }
 
   async tryAcquireSimulationLock() {

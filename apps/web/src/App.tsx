@@ -1873,18 +1873,66 @@ function AdminScreen({
   onLogin: () => void;
 }) {
   const [running, setRunning] = useState<boolean | null>(null);
+  const [simulatorMetrics, setSimulatorMetrics] = useState<{
+    running: boolean;
+    paused: boolean;
+    intervalMs: number;
+    lastBallAt: number | null;
+    leaderInstanceId: string | null;
+  } | null>(null);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   const [speed, setSpeed] = useState(3000);
   const [error, setError] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<string | null>(null);
   const [failedAction, setFailedAction] = useState<
     "start" | "stop" | "speed" | null
   >(null);
   const [saving, setSaving] = useState(false);
+  const speedDraftChanged = useRef(false);
   const authorized = Boolean(token && user?.role === "admin");
+
+  useEffect(() => {
+    if (!authorized || !token) return;
+    let active = true;
+    const refreshMetrics = async () => {
+      try {
+        const result = await apiRequest<{
+          simulator: typeof simulatorMetrics;
+        }>("/api/metrics", {}, token);
+        if (!active) return;
+        if (!result.simulator) {
+          setMetricsError("Simulator metrics are unavailable.");
+          return;
+        }
+        setSimulatorMetrics(result.simulator);
+        setRunning(result.simulator.running);
+        if (!speedDraftChanged.current) {
+          setSpeed(result.simulator.intervalMs);
+        }
+        setMetricsError(null);
+      } catch (requestError) {
+        if (active) {
+          setMetricsError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Simulator metrics are unavailable.",
+          );
+        }
+      }
+    };
+    void refreshMetrics();
+    const interval = window.setInterval(() => void refreshMetrics(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [authorized, token]);
 
   const control = async (action: "start" | "stop" | "speed") => {
     if (!token) return;
     setSaving(true);
     setError(null);
+    setConfirmation(null);
     setFailedAction(null);
     try {
       const result = await apiRequest<{
@@ -1901,6 +1949,14 @@ function AdminScreen({
       );
       setRunning(result.simulation.is_running);
       setSpeed(result.simulation.interval_ms);
+      speedDraftChanged.current = false;
+      setConfirmation(
+        action === "speed"
+          ? `Delivery interval applied: ${(result.simulation.interval_ms / 1000).toFixed(2)} sec.`
+          : action === "start"
+            ? "The demo simulator is running."
+            : "The demo simulator is paused.",
+      );
       setFailedAction(null);
     } catch (requestError) {
       setError(
@@ -1949,7 +2005,9 @@ function AdminScreen({
             <span className={running ? "sim-status sim-running" : "sim-status"}>
               <span className="live-dot" />{" "}
               {running === null
-                ? "STATUS UNKNOWN"
+                ? metricsError
+                  ? "STATUS UNAVAILABLE"
+                  : "LOADING STATUS"
                 : running
                   ? "RUNNING"
                   : "PAUSED"}
@@ -1958,6 +2016,35 @@ function AdminScreen({
           <p>
             Control the real-time ball feed broadcast to match centre viewers.
           </p>
+          <dl className="admin-simulator-metrics">
+            <div>
+              <dt>Current interval</dt>
+              <dd>
+                {simulatorMetrics
+                  ? `${(simulatorMetrics.intervalMs / 1000).toFixed(2)} sec`
+                  : "Loading..."}
+              </dd>
+            </div>
+            <div>
+              <dt>Leader instance</dt>
+              <dd>
+                {simulatorMetrics?.leaderInstanceId ?? "No leader reported"}
+              </dd>
+            </div>
+            <div>
+              <dt>Last ball</dt>
+              <dd>
+                {simulatorMetrics?.lastBallAt
+                  ? new Date(simulatorMetrics.lastBallAt).toLocaleTimeString()
+                  : "No ball recorded"}
+              </dd>
+            </div>
+          </dl>
+          {metricsError && (
+            <p className="admin-metrics-error" role="status">
+              {metricsError} Retrying...
+            </p>
+          )}
           {error && (
             <div className="form-error" role="alert">
               <span>{error}</span>
@@ -1971,6 +2058,11 @@ function AdminScreen({
                 </button>
               )}
             </div>
+          )}
+          {confirmation && (
+            <p className="admin-confirmation" role="status">
+              {confirmation}
+            </p>
           )}
           <div className="simulator-actions">
             <button
@@ -1996,16 +2088,19 @@ function AdminScreen({
             </label>
             <input
               id="sim-speed"
-              max="60000"
+              max="3000"
               min="250"
-              onChange={(event) => setSpeed(Number(event.target.value))}
+              onChange={(event) => {
+                speedDraftChanged.current = true;
+                setSpeed(Number(event.target.value));
+              }}
               step="250"
               type="range"
               value={speed}
             />
             <div className="speed-scale">
               <span>0.25 sec · Fast</span>
-              <span>60 sec · Slow</span>
+              <span>3 sec · Slow</span>
             </div>
             <button
               className="secondary-button"

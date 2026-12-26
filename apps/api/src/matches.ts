@@ -12,6 +12,7 @@ import {
   type PredictionRepository,
 } from "./prediction-repository.js";
 import { ScorecardService } from "./scorecard-service.js";
+import type { SimulatorMetrics } from "./ball-simulator.js";
 
 export interface SimulationController {
   start(): Promise<{ is_running: boolean; interval_ms: number }>;
@@ -19,6 +20,7 @@ export interface SimulationController {
   setSpeed(
     intervalMs: number,
   ): Promise<{ is_running: boolean; interval_ms: number }>;
+  getMetrics?(): Promise<SimulatorMetrics>;
 }
 
 export interface ChatPublisher {
@@ -44,9 +46,11 @@ const simulationCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("stop") }),
   z.object({
     action: z.literal("speed"),
-    intervalMs: z.number().int().min(250).max(60000),
+    intervalMs: z.number().int().min(250).max(3000),
   }),
 ]);
+const simulationSpeedRangeError =
+  "Delivery interval must be between 0.25 and 3 seconds (250-3000 ms).";
 
 const predictionSchema = z.object({
   innings: z.number().int().min(1).max(2),
@@ -89,6 +93,18 @@ export const createMatchesRouter = (
     async (request, response, next) => {
       const parsed = simulationCommandSchema.safeParse(request.body);
       if (!parsed.success) {
+        const body = request.body;
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "action" in body &&
+          body.action === "speed" &&
+          "intervalMs" in body &&
+          typeof body.intervalMs === "number"
+        ) {
+          response.status(422).json({ error: simulationSpeedRangeError });
+          return;
+        }
         response.status(400).json({ error: "Invalid simulation command" });
         return;
       }

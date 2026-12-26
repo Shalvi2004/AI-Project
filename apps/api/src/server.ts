@@ -54,7 +54,7 @@ if (
   simulationIntervalMs > MAX_SIMULATION_INTERVAL_MS
 ) {
   throw new Error(
-    `SIMULATION_INTERVAL_MS must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS}`,
+    `SIMULATION_INTERVAL_MS must be between ${MIN_SIMULATION_INTERVAL_MS} and ${MAX_SIMULATION_INTERVAL_MS} ms`,
   );
 }
 if (!Number.isSafeInteger(llmTimeoutMs) || llmTimeoutMs < 1) {

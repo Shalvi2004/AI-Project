@@ -41,16 +41,21 @@ export const createApp = (options: {
     response.json({ status: "ok" });
   });
 
-  app.get("/api/metrics", (_request, response) => {
-    response.json({
-      instanceId,
-      ...(options.metrics?.getClientMetrics() ?? {
-        connectedClients: 0,
-        clientsPerMatch: {},
-      }),
-      isSimulatorLeader: options.metrics?.isSimulatorLeader() ?? false,
-      uptime: process.uptime(),
-    });
+  app.get("/api/metrics", async (_request, response, next) => {
+    try {
+      response.json({
+        instanceId,
+        ...(options.metrics?.getClientMetrics() ?? {
+          connectedClients: 0,
+          clientsPerMatch: {},
+        }),
+        isSimulatorLeader: options.metrics?.isSimulatorLeader() ?? false,
+        simulator: (await options.simulator?.getMetrics?.()) ?? null,
+        uptime: process.uptime(),
+      });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.use(

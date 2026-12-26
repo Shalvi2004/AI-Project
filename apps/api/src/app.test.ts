@@ -12,6 +12,7 @@ import {
 import { createApp } from "./app.js";
 import { createOriginAllowlist } from "./cors.js";
 import { MockProvider } from "./llm-provider.js";
+import type { SimulationController } from "./matches.js";
 
 const jwtSecret = "contract-test-secret-at-least-32-characters";
 
@@ -56,6 +57,7 @@ const createTestApp = (
     };
     isSimulatorLeader: () => boolean;
   },
+  simulator?: SimulationController,
 ) =>
   createApp({
     authRepository: repository,
@@ -79,6 +81,7 @@ const createTestApp = (
     jwtSecret,
     allowedOrigins,
     metrics,
+    simulator,
     chat: {
       repository: {
         createMessage: async () => {
@@ -121,6 +124,37 @@ describe("GET /api/metrics", () => {
       clientsPerMatch: { demo: 2 },
       isSimulatorLeader: true,
       uptime: expect.any(Number),
+    });
+  });
+
+  it("includes current demo simulator metrics", async () => {
+    const simulator: SimulationController = {
+      start: async () => ({ is_running: true, interval_ms: 3000 }),
+      stop: async () => ({ is_running: false, interval_ms: 3000 }),
+      setSpeed: async (interval_ms) => ({
+        is_running: true,
+        interval_ms,
+      }),
+      getMetrics: async () => ({
+        running: true,
+        paused: false,
+        intervalMs: 1500,
+        lastBallAt: 1767225600000,
+        leaderInstanceId: "api-leader",
+      }),
+    };
+    const response = await request(
+      createTestApp(undefined, undefined, undefined, simulator),
+    )
+      .get("/api/metrics")
+      .expect(200);
+
+    expect(response.body.simulator).toEqual({
+      running: true,
+      paused: false,
+      intervalMs: 1500,
+      lastBallAt: 1767225600000,
+      leaderInstanceId: "api-leader",
     });
   });
 });

@@ -68,6 +68,7 @@ export interface SimulationState {
   is_running: boolean;
   interval_ms: number;
   cycle_start_seq: number;
+  speed_reverts_at: Date | null;
 }
 
 export interface SimulationStateRepository {
@@ -77,6 +78,10 @@ export interface SimulationStateRepository {
   ): Promise<SimulationState>;
   getSimulationState(matchId: string): Promise<SimulationState | undefined>;
   updateSimulationState(state: SimulationState): Promise<void>;
+  revertExpiredSimulationSpeed(
+    matchId: string,
+    defaultIntervalMs: number,
+  ): Promise<void>;
   tryAcquireSimulationLock(
     matchId: string,
   ): Promise<(() => Promise<void>) | undefined>;
@@ -181,24 +186,40 @@ export class PostgresMatchRepository
     matchId: string,
   ): Promise<SimulationState | undefined> {
     const result = await this.pool.query<SimulationState>(
-      `SELECT match_id, is_running, interval_ms, cycle_start_seq
+      `SELECT match_id, is_running, interval_ms, cycle_start_seq,
+              speed_reverts_at
        FROM match_simulations WHERE match_id = $1`,
       [matchId],
     );
     return result.rows[0];
   }
 
+  async revertExpiredSimulationSpeed(
+    matchId: string,
+    defaultIntervalMs: number,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE match_simulations
+       SET interval_ms = $2, speed_reverts_at = NULL, updated_at = now()
+       WHERE match_id = $1
+         AND speed_reverts_at IS NOT NULL
+         AND speed_reverts_at <= now()`,
+      [matchId, defaultIntervalMs],
+    );
+  }
+
   async updateSimulationState(state: SimulationState): Promise<void> {
     const result = await this.pool.query(
       `UPDATE match_simulations
        SET is_running = $2, interval_ms = $3, cycle_start_seq = $4,
-           updated_at = now()
+           speed_reverts_at = $5, updated_at = now()
        WHERE match_id = $1`,
       [
         state.match_id,
         state.is_running,
         state.interval_ms,
         state.cycle_start_seq,
+        state.speed_reverts_at,
       ],
     );
     if (result.rowCount !== 1) {

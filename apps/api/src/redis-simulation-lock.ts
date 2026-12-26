@@ -7,6 +7,7 @@ const RELEASE_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
 export interface RedisSimulationLockClient {
+  get(key: string): Promise<string | null>;
   set(
     key: string,
     value: string,
@@ -75,5 +76,9 @@ export class RedisSimulationLock implements SimulationLeaderLock {
       "NX",
     );
     return result === "OK";
+  }
+
+  async getLeaderInstanceId(): Promise<string | undefined> {
+    return (await this.redis.get(this.key)) ?? undefined;
   }
 }

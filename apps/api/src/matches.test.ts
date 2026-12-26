@@ -437,8 +437,27 @@ describe("match read routes", () => {
     await request(api)
       .post("/api/matches/demo/simulate")
       .set("Authorization", `Bearer ${adminToken}`)
-      .send({ action: "speed", intervalMs: 99 })
-      .expect(400);
+      .send({ action: "speed", intervalMs: 250 })
+      .expect(200);
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ action: "speed", intervalMs: 3000 })
+      .expect(200);
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ action: "speed", intervalMs: 249 })
+      .expect(422)
+      .expect({
+        error:
+          "Delivery interval must be between 0.25 and 3 seconds (250-3000 ms).",
+      });
+    await request(api)
+      .post("/api/matches/demo/simulate")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ action: "speed", intervalMs: 3001 })
+      .expect(422);
   });
 
   it("closes predictions once their over starts and returns a user's predictions", async () => {
