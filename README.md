@@ -11,6 +11,19 @@ an installable PWA experience.
 - **API:** [https://ai-project-production-4febc421.up.railway.app](https://ai-project-production-4febc421.up.railway.app)
 - **API health:** [`/api/health`](https://ai-project-production-4febc421.up.railway.app/api/health)
 
+### Lighthouse snapshot
+
+Single Lighthouse run of the live match page (`/match/demo`), captured
+December 26, 2026:
+
+| Performance | Accessibility | Best Practices | SEO |
+| ----------- | ------------- | -------------- | --- |
+| 73          | 96            | 100            | 91  |
+
+Scores are a snapshot and can vary with device, network, and audit conditions.
+
+![Lighthouse report for the live match page](docs/images/lighthouse-match-page-2026-12-26.png)
+
 To provision the admin account, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the
 API service environment. The API startup seeder creates or updates that address
 as an admin; use a strong password of at least 12 characters and share it only
