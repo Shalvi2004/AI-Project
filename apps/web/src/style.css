@@ -862,6 +862,36 @@ button:disabled {
   background: #f1f7ed;
 }
 
+.wicket-notifications {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+.wicket-notifications-toggle {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #b9d3bd;
+  border-radius: 8px;
+  color: #205a3c;
+  background: #fff;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.wicket-notifications-toggle[aria-pressed="true"] {
+  color: #fff;
+  border-color: #205a3c;
+  background: #205a3c;
+}
+
+.wicket-notifications-state {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .centre-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(290px, 0.85fr);

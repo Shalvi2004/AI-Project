@@ -169,6 +169,17 @@ export const authenticate = (jwtSecret: string): RequestHandler => {
   };
 };
 
+export const optionalAuthenticate = (jwtSecret: string): RequestHandler => {
+  const requireAuthentication = authenticate(jwtSecret);
+  return (request, response, next) => {
+    if (!request.get("authorization")) {
+      next();
+      return;
+    }
+    requireAuthentication(request, response, next);
+  };
+};
+
 export const requireRole = (role: UserRole): RequestHandler => {
   return (request, response, next) => {
     if (request.authUser?.role !== role) {

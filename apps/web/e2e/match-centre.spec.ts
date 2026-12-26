@@ -33,6 +33,16 @@ interface MockSpeechRecognition {
 declare global {
   interface Window {
     mockSpeechRecognition?: MockSpeechRecognition;
+    mockPushState?: {
+      permissionRequests: number;
+      unsubscribeCalls: number;
+      subscription: {
+        endpoint: string;
+        keys: { p256dh: string; auth: string };
+        toJSON(): { endpoint: string; keys: { p256dh: string; auth: string } };
+        unsubscribe(): Promise<boolean>;
+      } | null;
+    };
   }
 }
 
@@ -79,11 +89,22 @@ const mockMatchApi = async (
   page: Page,
   scorecardRuns: () => number,
   balls: ReturnType<typeof ball>[] = [],
+  pushSubscribeStatus = 201,
 ) => {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/matches") {
       await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/push/public-key") {
+      await respond(route, { publicKey: "B".repeat(87) });
+    } else if (url.pathname === "/api/push/subscribe") {
+      await respond(
+        route,
+        { subscribed: pushSubscribeStatus === 201 },
+        pushSubscribeStatus,
+      );
+    } else if (url.pathname === "/api/push/unsubscribe") {
+      await respond(route, { unsubscribed: true });
     } else if (url.pathname === "/api/matches/demo/balls") {
       await respond(route, { balls });
     } else if (url.pathname === "/api/matches/demo/scorecard") {
@@ -102,6 +123,152 @@ const mockMatchApi = async (
     }
   });
 };
+
+const mockPushSupport = async (
+  page: Page,
+  permission: "default" | "denied",
+) => {
+  await page.addInitScript((initialPermission) => {
+    const state = {
+      permissionRequests: 0,
+      unsubscribeCalls: 0,
+      subscription: null as Window["mockPushState"] extends infer T
+        ? T extends { subscription: infer S }
+          ? S
+          : never
+        : never,
+    };
+    const subscription = {
+      endpoint: "https://push.example/subscription",
+      keys: { p256dh: "p256dh-key", auth: "auth-key" },
+      toJSON() {
+        return {
+          endpoint: this.endpoint,
+          keys: this.keys,
+        };
+      },
+      async unsubscribe() {
+        state.unsubscribeCalls += 1;
+        state.subscription = null;
+        return true;
+      },
+    };
+    state.subscription = null;
+    const pushManager = {
+      async getSubscription() {
+        return state.subscription;
+      },
+      async subscribe() {
+        state.subscription = subscription;
+        return subscription;
+      },
+    };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager }) },
+    });
+    Object.defineProperty(window, "PushManager", {
+      configurable: true,
+      value: class PushManager {},
+    });
+    class MockNotification {
+      static permission = initialPermission;
+      static async requestPermission() {
+        state.permissionRequests += 1;
+        MockNotification.permission = "granted";
+        return "granted";
+      }
+    }
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      value: MockNotification,
+    });
+    window.mockPushState = state;
+  }, permission);
+};
+
+test("wicket notifications show unsupported and blocked states", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: undefined,
+    });
+  });
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", () => {});
+  await page.goto("/match/demo");
+
+  await expect(
+    page.getByText("Push notifications aren't supported by this browser."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Notify me about wickets" }),
+  ).toBeDisabled();
+
+  await mockPushSupport(page, "denied");
+  await page.goto("/match/demo");
+  await expect(
+    page.getByText(
+      "Notifications are blocked. Change your browser settings to enable them.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Notify me about wickets" }),
+  ).toBeDisabled();
+  expect(
+    await page.evaluate(() => window.mockPushState?.permissionRequests),
+  ).toBe(0);
+});
+
+test("wicket notification toggle requests permission on click and unsubscribes", async ({
+  page,
+}) => {
+  await mockPushSupport(page, "default");
+  await mockMatchApi(page, () => 100);
+  await page.routeWebSocket("**/ws?*", () => {});
+  await page.goto("/match/demo");
+  const toggle = page.getByRole("button", {
+    name: "Notify me about wickets",
+  });
+
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(
+    await page.evaluate(() => window.mockPushState?.permissionRequests),
+  ).toBe(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByText("You'll be notified about wickets in this match."),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => window.mockPushState?.permissionRequests),
+  ).toBe(1);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(
+    await page.evaluate(() => window.mockPushState?.unsubscribeCalls),
+  ).toBe(1);
+});
+
+test("wicket notification toggle reports subscription errors", async ({
+  page,
+}) => {
+  await mockPushSupport(page, "default");
+  await mockMatchApi(page, () => 100, [], 503);
+  await page.routeWebSocket("**/ws?*", () => {});
+  await page.goto("/match/demo");
+  await page.getByRole("button", { name: "Notify me about wickets" }).click();
+
+  await expect(
+    page.getByText("Could not update wicket notifications. Please try again."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Notify me about wickets" }),
+  ).toHaveAttribute("aria-pressed", "false");
+});
 
 test("fans can create an account", async ({ page }) => {
   await page.route("**/api/auth/signup", (route) =>

@@ -12,6 +12,7 @@ import type {
 } from "./match-repository.js";
 import type { CommentaryService } from "./commentary-service.js";
 import type { InningsSummaryService } from "./innings-summary-service.js";
+import type { WicketNotifier } from "./push-service.js";
 
 export type BallPublisher = MatchPublisher;
 
@@ -140,6 +141,7 @@ export class BallSimulator {
     private readonly leaderLock?: SimulationLeaderLock,
     private readonly exitProcess: (code: number) => void = (code) =>
       process.exit(code),
+    private readonly wicketNotifier?: WicketNotifier,
   ) {
     if (
       !Number.isInteger(initialIntervalMs) ||
@@ -332,14 +334,6 @@ export class BallSimulator {
       if (!this.isLeader) return;
       const storedBall = await this.repository.appendBall(this.matchId, ball);
       this.lastBallAt = storedBall.createdAt ?? Date.now();
-      await this.publisher.publish(
-        `match:${this.matchId}`,
-        JSON.stringify({
-          type: "ball",
-          ...storedBall,
-          commentary: null,
-        }),
-      );
       const storedCycleBalls = [...currentBalls, storedBall];
       const updatedCard = scorecards.build(
         { id: this.matchId, format: "T20" },
@@ -349,6 +343,31 @@ export class BallSimulator {
         { id: this.matchId, format: "T20" },
         storedCycleBalls.filter((ball) => ball.innings === 1),
       ).innings[0];
+      await this.publisher.publish(
+        `match:${this.matchId}`,
+        JSON.stringify({
+          type: "ball",
+          ...storedBall,
+          commentary: null,
+        }),
+      );
+      if (storedBall.wicket_type) {
+        void Promise.resolve()
+          .then(() =>
+            this.wicketNotifier?.notifyWicket(this.matchId, storedBall, {
+              runs: updatedCard?.runs ?? 0,
+              wickets: updatedCard?.wickets ?? 0,
+              overs: updatedCard?.overs ?? "0.0",
+            }),
+          )
+          .catch((error: unknown) => {
+            console.error("Wicket push notification failed", {
+              matchId: this.matchId,
+              seq: storedBall.seq,
+              error,
+            });
+          });
+      }
       if (
         updatedCard?.innings_over ||
         (nextInnings === 2 &&

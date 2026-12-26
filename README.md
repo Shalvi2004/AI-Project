@@ -149,6 +149,26 @@ automatically upgrades to `wss://` on HTTPS pages. Live balls are replayed from
 the last received sequence after reconnecting, while connection, loading,
 empty, and retryable error states are shown in the interface.
 
+### Wicket push notifications
+
+Generate one VAPID key pair and configure `VAPID_PUBLIC_KEY`,
+`VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` in `.env`:
+
+```powershell
+npx web-push generate-vapid-keys
+```
+
+The subject must be a `mailto:` address or an HTTPS URL. If any VAPID setting is
+missing or invalid, the API logs a warning and disables push without preventing
+startup. Open a match centre and select **Notify me about wickets**; the browser
+will request notification permission only after that click. Each browser
+subscription is stored for the selected match and can be removed with the same
+toggle. The API exposes rate-limited `GET /api/push/public-key`,
+`POST /api/push/subscribe` (`{ "subscription": ..., "matchId": "demo" }`), and
+`POST /api/push/unsubscribe` (`{ "endpoint": "..." }`) routes. A signed-in
+user's association is cleared if their account is deleted; anonymous
+subscriptions are supported as well.
+
 `npm run test:e2e` launches the web app and runs the Playwright signup, live
 score update, reconnect catch-up, and 360px viewport layout scenarios using
 isolated API and socket fixtures.
@@ -159,7 +179,9 @@ Production builds include the install manifest, app-shell precache, and a
 network-first cache for the match list, scorecards, and ball history. Open the
 app online once to cache the matches you need; offline, the scorecard and ball
 feed use the latest cached responses. Sign-in, other API requests, POST
-requests, and the `/ws` live socket are not cached. A banner shows the time of
+requests, and the `/ws` live socket are not cached. The custom precaching worker
+also displays wicket pushes and opens or focuses the notified match when
+clicked. A banner shows the time of
 the last cached match-data response, and an update prompt appears when a new
 service worker is ready.
 

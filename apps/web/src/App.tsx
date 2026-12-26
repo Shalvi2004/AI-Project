@@ -12,6 +12,7 @@ import {
   type User,
 } from "./api.js";
 import { useMatchSocket } from "./useMatchSocket.js";
+import { WicketNotificationsToggle } from "./WicketNotificationsToggle.js";
 
 type Screen =
   | { name: "matches" }
@@ -1238,6 +1239,8 @@ function MatchCentre({
           <span className="live-dot" /> LIVE NOW
         </span>
       </div>
+
+      <WicketNotificationsToggle matchId={match.id} token={token} />
 
       <div className="centre-grid">
         <div className="centre-main-column">

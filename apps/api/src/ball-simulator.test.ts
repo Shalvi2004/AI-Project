@@ -227,6 +227,57 @@ describe("BallSimulator", () => {
     }
   });
 
+  it("sends a wicket push only from the instance that created the ball", async () => {
+    const repository = new MemoryMatchRepository();
+    const redis = new MemoryRedis();
+    const publisher: BallPublisher = { publish: async () => undefined };
+    const leaderNotifier = { notifyWicket: vi.fn(async () => undefined) };
+    const contenderNotifier = { notifyWicket: vi.fn(async () => undefined) };
+    const leader = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      60000,
+      () => 0.94,
+      undefined,
+      undefined,
+      undefined,
+      new RedisSimulationLock(redis, "demo", "api1", 300),
+      undefined,
+      leaderNotifier,
+    );
+    const contender = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      60000,
+      () => 0.94,
+      undefined,
+      undefined,
+      undefined,
+      new RedisSimulationLock(redis, "demo", "api2", 300),
+      undefined,
+      contenderNotifier,
+    );
+
+    try {
+      await Promise.all([leader.initialize(), contender.initialize()]);
+      const creatingInstance = leader.isLeader ? leader : contender;
+      await creatingInstance.tickNow();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(repository.balls[0]?.wicket_type).toBe("caught");
+      expect(leaderNotifier.notifyWicket.mock.calls.length).toBe(
+        leader.isLeader ? 1 : 0,
+      );
+      expect(contenderNotifier.notifyWicket.mock.calls.length).toBe(
+        contender.isLeader ? 1 : 0,
+      );
+    } finally {
+      await Promise.all([leader.close(), contender.close()]);
+    }
+  });
+
   it("exits a stalled leader only after grace and stall limits, releasing its lock", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));

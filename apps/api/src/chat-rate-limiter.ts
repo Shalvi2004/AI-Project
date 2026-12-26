@@ -39,13 +39,14 @@ export class RedisSlidingWindowRateLimiter implements ChatRateLimiter {
     private readonly redis: RedisEvaluator,
     private readonly limit = 5,
     private readonly windowMs = 10_000,
+    private readonly keyPrefix = "chat:rate",
   ) {}
 
   async consume(userId: string): Promise<ChatRateLimitResult> {
     const result: unknown = await this.redis.eval(
       slidingWindowScript,
       1,
-      `chat:rate:${userId}`,
+      `${this.keyPrefix}:${userId}`,
       this.windowMs,
       this.limit,
       randomUUID(),

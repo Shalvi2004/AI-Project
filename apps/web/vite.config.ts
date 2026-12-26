@@ -27,47 +27,12 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
+        strategies: "injectManifest",
+        srcDir: "src",
+        filename: "sw.ts",
         registerType: "prompt",
-        workbox: {
+        injectManifest: {
           globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
-          runtimeCaching: [
-            {
-              urlPattern: ({ request, url }) =>
-                request.method === "GET" &&
-                url.pathname !== "/ws" &&
-                !url.pathname.startsWith("/api/auth/") &&
-                (url.pathname === "/api/matches" ||
-                  /^\/api\/matches\/[^/]+\/(?:scorecard|balls)$/.test(
-                    url.pathname,
-                  )),
-              handler: "NetworkFirst",
-              options: {
-                cacheName: "krikbuzz-match-data",
-                networkTimeoutSeconds: 3,
-                expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 30 * 24 * 60 * 60,
-                },
-                plugins: [
-                  {
-                    cacheWillUpdate: async ({ response }) => {
-                      if (!response || response.status !== 200) return null;
-                      const headers = new Headers(response.headers);
-                      headers.set(
-                        "X-Krikbuzz-Cached-At",
-                        new Date().toISOString(),
-                      );
-                      return new Response(response.clone().body, {
-                        status: response.status,
-                        statusText: response.statusText,
-                        headers,
-                      });
-                    },
-                  },
-                ],
-              },
-            },
-          ],
         },
         manifest: {
           name: "Krikbuzz Live",

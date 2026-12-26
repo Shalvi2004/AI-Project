@@ -1,3 +1,4 @@
+At the start of every session, read docs/HANDOFF.md for current project status, and update it at the end of each task.
 # Project: Krikbuzz Live — real-time cricket match centre (hackathon, judged on a live link)
 
 ## Stack (fixed, do not change)

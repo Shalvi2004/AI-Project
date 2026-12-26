@@ -25,6 +25,8 @@ import { PostgresMatchRepository } from "./match-repository.js";
 import { PostgresPredictionRepository } from "./prediction-repository.js";
 import { WebSocketHub } from "./websocket-hub.js";
 import { RedisSimulationLock } from "./redis-simulation-lock.js";
+import { PostgresPushSubscriptionRepository } from "./push-repository.js";
+import { WebPushService } from "./push-service.js";
 
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000);
 const jwtSecret = process.env.JWT_SECRET;
@@ -63,6 +65,12 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const redisPublisher = new Redis(redisUrl);
 const redisSubscriber = redisPublisher.duplicate();
 const matchRepository = new PostgresMatchRepository(pool);
+const pushSubscriptionRepository = new PostgresPushSubscriptionRepository(pool);
+const pushService = new WebPushService(pushSubscriptionRepository, {
+  publicKey: process.env.VAPID_PUBLIC_KEY,
+  privateKey: process.env.VAPID_PRIVATE_KEY,
+  subject: process.env.VAPID_SUBJECT,
+});
 const predictionRepository = new PostgresPredictionRepository(pool);
 const chatRepository = new PostgresChatRepository(pool);
 const llmProvider = new LLMRequestCoordinator(createLLMProvider(), {
@@ -90,6 +98,8 @@ const simulator = new BallSimulator(
   commentaryService,
   inningsSummaryService,
   new RedisSimulationLock(redisPublisher, "demo", instanceId),
+  undefined,
+  pushService,
 );
 const allowedOrigins = createOriginAllowlist();
 const websocketHub = new WebSocketHub(
@@ -110,6 +120,17 @@ const app = createApp({
     provider: llmProvider,
     publisher: redisPublisher,
     moderationTimeoutMs: llmTimeoutMs,
+  },
+  push: {
+    repository: pushSubscriptionRepository,
+    service: pushService,
+    matchRepository,
+    rateLimiter: new RedisSlidingWindowRateLimiter(
+      redisPublisher,
+      30,
+      60_000,
+      "push:rate",
+    ),
   },
   allowedOrigins,
   metrics: {

@@ -9,6 +9,7 @@ import {
 } from "./matches.js";
 import type { MatchRepository } from "./match-repository.js";
 import type { PredictionRepository } from "./prediction-repository.js";
+import { createPushRouter, type PushDependencies } from "./push.js";
 
 export const createApp = (options: {
   authRepository: AuthRepository;
@@ -17,6 +18,7 @@ export const createApp = (options: {
   jwtSecret: string;
   simulator?: SimulationController;
   chat: ChatDependencies;
+  push?: PushDependencies;
   allowedOrigins?: ReadonlySet<string>;
   metrics?: {
     instanceId: string;
@@ -55,6 +57,10 @@ export const createApp = (options: {
     "/api/auth",
     createAuthRouter(options.authRepository, options.jwtSecret),
   );
+
+  if (options.push) {
+    app.use("/api/push", createPushRouter(options.push, options.jwtSecret));
+  }
 
   app.use(
     "/api/matches",
