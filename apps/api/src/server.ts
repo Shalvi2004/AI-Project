@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { createApp } from "./app.js";
@@ -23,6 +24,7 @@ import {
 import { PostgresMatchRepository } from "./match-repository.js";
 import { PostgresPredictionRepository } from "./prediction-repository.js";
 import { WebSocketHub } from "./websocket-hub.js";
+import { RedisSimulationLock } from "./redis-simulation-lock.js";
 
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000);
 const jwtSecret = process.env.JWT_SECRET;
@@ -33,6 +35,7 @@ const simulationIntervalMs = Number(
 const llmTimeoutMs = Number(
   process.env.LLM_TIMEOUT_MS ?? CHAT_MODERATION_TIMEOUT_MS,
 );
+const instanceId = process.env.INSTANCE_ID ?? randomUUID();
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL must be configured");
@@ -86,6 +89,7 @@ const simulator = new BallSimulator(
   predictionRepository,
   commentaryService,
   inningsSummaryService,
+  new RedisSimulationLock(redisPublisher, "demo", instanceId),
 );
 const allowedOrigins = createOriginAllowlist();
 const websocketHub = new WebSocketHub(
@@ -108,6 +112,11 @@ const app = createApp({
     moderationTimeoutMs: llmTimeoutMs,
   },
   allowedOrigins,
+  metrics: {
+    instanceId,
+    getClientMetrics: () => websocketHub.getClientMetrics(),
+    isSimulatorLeader: () => simulator.isLeader,
+  },
 });
 const server = createServer(app);
 

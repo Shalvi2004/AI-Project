@@ -23,6 +23,14 @@ export interface PredictionScorer {
   ): Promise<boolean>;
 }
 
+export interface SimulationLeaderLock {
+  readonly instanceId: string;
+  readonly leaseMs: number;
+  tryAcquire(): Promise<boolean>;
+  renew(): Promise<boolean>;
+  release(): Promise<void>;
+}
+
 const batters = [
   "Aarav Patel",
   "Ishan Mehta",
@@ -103,6 +111,8 @@ export class BallSimulator {
   private timeout: ReturnType<typeof setTimeout> | undefined;
   private state: SimulationState | undefined;
   private releaseLeaderLock: (() => Promise<void>) | undefined;
+  private leaderLeaseExpiresAt: number | undefined;
+  private renewalInterval: ReturnType<typeof setInterval> | undefined;
   private ticking = false;
   private closed = false;
 
@@ -115,6 +125,7 @@ export class BallSimulator {
     private readonly predictionScorer?: PredictionScorer,
     private readonly commentaryService?: CommentaryService,
     private readonly inningsSummaryService?: InningsSummaryService,
+    private readonly leaderLock?: SimulationLeaderLock,
   ) {
     if (
       !Number.isInteger(initialIntervalMs) ||
@@ -132,10 +143,25 @@ export class BallSimulator {
       this.matchId,
       this.initialIntervalMs,
     );
-    this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
-      this.matchId,
-    );
+    await this.acquireLeaderLock();
+    if (this.leaderLock) {
+      this.renewalInterval = setInterval(
+        () => {
+          void this.renewLeaderLock();
+        },
+        Math.floor(this.leaderLock.leaseMs / 3),
+      );
+      this.renewalInterval.unref();
+    }
     this.schedule();
+  }
+
+  get isLeader(): boolean {
+    return (
+      this.releaseLeaderLock !== undefined &&
+      (this.leaderLeaseExpiresAt === undefined ||
+        Date.now() < this.leaderLeaseExpiresAt)
+    );
   }
 
   async getState(): Promise<SimulationState> {
@@ -182,12 +208,7 @@ export class BallSimulator {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      if (!this.releaseLeaderLock) {
-        this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
-          this.matchId,
-        );
-      }
-      if (!this.releaseLeaderLock) return;
+      if (!this.isLeader) return;
       const state = await this.repository.getSimulationState(this.matchId);
       if (!state?.is_running) return;
       this.state = state;
@@ -281,6 +302,7 @@ export class BallSimulator {
         commentary: null,
       };
 
+      if (!this.isLeader) return;
       const storedBall = await this.repository.appendBall(this.matchId, ball);
       await this.publisher.publish(
         `match:${this.matchId}`,
@@ -350,8 +372,29 @@ export class BallSimulator {
   async close(): Promise<void> {
     this.closed = true;
     this.clearTimer();
-    await this.releaseLeaderLock?.();
-    this.releaseLeaderLock = undefined;
+    if (this.renewalInterval) clearInterval(this.renewalInterval);
+    this.renewalInterval = undefined;
+    const wasLeader = this.isLeader;
+    try {
+      await this.releaseLeaderLock?.();
+      if (wasLeader) {
+        console.info("Simulation leadership lost", {
+          matchId: this.matchId,
+          instanceId: this.leaderLock?.instanceId ?? "unknown",
+          reason: "shutdown",
+        });
+      }
+    } catch (error) {
+      console.error("Failed to release simulation leadership on shutdown", {
+        matchId: this.matchId,
+        instanceId: this.leaderLock?.instanceId ?? "unknown",
+        error,
+      });
+      throw error;
+    } finally {
+      this.releaseLeaderLock = undefined;
+      this.leaderLeaseExpiresAt = undefined;
+    }
   }
 
   private clearTimer(): void {
@@ -369,9 +412,11 @@ export class BallSimulator {
   private schedule(): void {
     this.clearTimer();
     if (this.closed) return;
-    const delay = this.releaseLeaderLock
+    const delay = this.isLeader
       ? (this.state?.interval_ms ?? this.initialIntervalMs)
-      : DEFAULT_SIMULATION_INTERVAL_MS;
+      : this.leaderLock
+        ? Math.floor(this.leaderLock.leaseMs / 3)
+        : this.initialIntervalMs;
     this.timeout = setTimeout(() => {
       void this.monitor()
         .catch((error: unknown) => {
@@ -383,14 +428,77 @@ export class BallSimulator {
   }
 
   private async monitor(): Promise<void> {
-    if (!this.releaseLeaderLock) {
-      this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
-        this.matchId,
-      );
+    if (!this.isLeader) {
+      await this.acquireLeaderLock();
     }
     this.state = await this.repository.getSimulationState(this.matchId);
-    if (this.releaseLeaderLock && this.state?.is_running) {
+    if (this.isLeader && this.state?.is_running) {
       await this.tickNow();
     }
+  }
+
+  private async acquireLeaderLock(): Promise<void> {
+    if (this.releaseLeaderLock && !this.isLeader) this.loseLeadership();
+    if (this.isLeader) return;
+    if (this.leaderLock) {
+      const acquiredAt = Date.now();
+      if (await this.leaderLock.tryAcquire()) {
+        const leaderLock = this.leaderLock;
+        this.releaseLeaderLock = () => leaderLock.release();
+        this.leaderLeaseExpiresAt = acquiredAt + leaderLock.leaseMs;
+        console.info("Simulation leadership acquired", {
+          matchId: this.matchId,
+          instanceId: leaderLock.instanceId,
+        });
+      }
+      return;
+    }
+    this.releaseLeaderLock = await this.repository.tryAcquireSimulationLock(
+      this.matchId,
+    );
+  }
+
+  private async renewLeaderLock(): Promise<void> {
+    if (!this.releaseLeaderLock || !this.leaderLock) return;
+    if (!this.isLeader) {
+      console.warn("Simulation leadership renewal failed", {
+        matchId: this.matchId,
+        instanceId: this.leaderLock.instanceId,
+        reason: "lease_expired",
+      });
+      this.loseLeadership();
+      return;
+    }
+    try {
+      const renewedAt = Date.now();
+      if (await this.leaderLock.renew()) {
+        this.leaderLeaseExpiresAt = renewedAt + this.leaderLock.leaseMs;
+        return;
+      }
+      console.warn("Simulation leadership renewal failed", {
+        matchId: this.matchId,
+        instanceId: this.leaderLock.instanceId,
+        reason: "lease_not_owned",
+      });
+      this.loseLeadership();
+    } catch (error) {
+      console.error("Simulation leadership renewal failed", {
+        matchId: this.matchId,
+        instanceId: this.leaderLock.instanceId,
+        error,
+      });
+      this.loseLeadership();
+    }
+  }
+
+  private loseLeadership(): void {
+    if (!this.releaseLeaderLock) return;
+    this.releaseLeaderLock = undefined;
+    this.leaderLeaseExpiresAt = undefined;
+    console.warn("Simulation leadership lost", {
+      matchId: this.matchId,
+      instanceId: this.leaderLock?.instanceId ?? "unknown",
+    });
+    this.schedule();
   }
 }

@@ -3,6 +3,10 @@ import { BallSimulator, type BallPublisher } from "./ball-simulator.js";
 import { CommentaryService } from "./commentary-service.js";
 import { InningsSummaryService } from "./innings-summary-service.js";
 import { MockProvider } from "./llm-provider.js";
+import {
+  RedisSimulationLock,
+  type RedisSimulationLockClient,
+} from "./redis-simulation-lock.js";
 import type {
   InningsSummaryRecord,
   InningsSummaryRepository,
@@ -89,7 +93,109 @@ class MemoryMatchRepository
   }
 }
 
+class MemoryRedis implements RedisSimulationLockClient {
+  private entry: { value: string; expiresAt: number } | undefined;
+
+  async set(
+    _key: string,
+    value: string,
+    _expiryMode: "PX",
+    milliseconds: number,
+    _existenceMode: "NX",
+  ): Promise<"OK" | null> {
+    if (this.entry && this.entry.expiresAt <= Date.now()) {
+      this.entry = undefined;
+    }
+    if (this.entry) return null;
+    this.entry = { value, expiresAt: Date.now() + milliseconds };
+    return "OK";
+  }
+
+  async eval(
+    script: string,
+    _numberOfKeys: number,
+    _key: string | number,
+    owner: string | number,
+    milliseconds?: string | number,
+  ): Promise<number> {
+    if (!this.entry || this.entry.expiresAt <= Date.now()) {
+      this.entry = undefined;
+      return 0;
+    }
+    if (this.entry.value !== owner) return 0;
+    if (script.includes("pexpire")) {
+      this.entry.expiresAt = Date.now() + Number(milliseconds);
+      return 1;
+    }
+    if (script.includes("del")) {
+      this.entry = undefined;
+      return 1;
+    }
+    throw new Error("Unexpected Redis lock script");
+  }
+}
+
 describe("BallSimulator", () => {
+  it("elects one Redis leader and transfers leadership after shutdown", async () => {
+    const repository = new MemoryMatchRepository();
+    const redis = new MemoryRedis();
+    const publisher: BallPublisher = { publish: async () => undefined };
+    const leader = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      60000,
+      Math.random,
+      undefined,
+      undefined,
+      undefined,
+      new RedisSimulationLock(redis, "demo", "api1", 300),
+    );
+    const contender = new BallSimulator(
+      repository,
+      publisher,
+      "demo",
+      60000,
+      Math.random,
+      undefined,
+      undefined,
+      undefined,
+      new RedisSimulationLock(redis, "demo", "api2", 300),
+    );
+
+    try {
+      await Promise.all([leader.initialize(), contender.initialize()]);
+      expect(
+        [leader.isLeader, contender.isLeader].filter(Boolean),
+      ).toHaveLength(1);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(
+        [leader.isLeader, contender.isLeader].filter(Boolean),
+      ).toHaveLength(1);
+
+      const nonLeader = leader.isLeader ? contender : leader;
+      await nonLeader.tickNow();
+      expect(repository.balls).toHaveLength(0);
+
+      await (leader.isLeader ? leader : contender).close();
+      const takeoverDeadline = Date.now() + 300;
+      while (!nonLeader.isLeader && Date.now() < takeoverDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(nonLeader.isLeader).toBe(true);
+      expect(
+        [leader.isLeader, contender.isLeader].filter(Boolean),
+      ).toHaveLength(1);
+      const tickDeadline = Date.now() + 300;
+      while (repository.balls.length === 0 && Date.now() < tickDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(repository.balls).toHaveLength(1);
+    } finally {
+      await Promise.all([leader.close(), contender.close()]);
+    }
+  });
+
   it("progresses legal balls across overs and publishes only after persistence", async () => {
     const repository = new MemoryMatchRepository();
     const published: string[] = [];

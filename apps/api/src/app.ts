@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import { createCorsMiddleware, createOriginAllowlist } from "./cors.js";
 import { createAuthRouter, type AuthRepository } from "./auth.js";
 import {
@@ -17,8 +18,17 @@ export const createApp = (options: {
   simulator?: SimulationController;
   chat: ChatDependencies;
   allowedOrigins?: ReadonlySet<string>;
+  metrics?: {
+    instanceId: string;
+    getClientMetrics: () => {
+      connectedClients: number;
+      clientsPerMatch: Record<string, number>;
+    };
+    isSimulatorLeader: () => boolean;
+  };
 }) => {
   const app = express();
+  const instanceId = options.metrics?.instanceId ?? randomUUID();
 
   app.use(
     createCorsMiddleware(options.allowedOrigins ?? createOriginAllowlist()),
@@ -27,6 +37,18 @@ export const createApp = (options: {
 
   app.get("/api/health", (_request, response) => {
     response.json({ status: "ok" });
+  });
+
+  app.get("/api/metrics", (_request, response) => {
+    response.json({
+      instanceId,
+      ...(options.metrics?.getClientMetrics() ?? {
+        connectedClients: 0,
+        clientsPerMatch: {},
+      }),
+      isSimulatorLeader: options.metrics?.isSimulatorLeader() ?? false,
+      uptime: process.uptime(),
+    });
   });
 
   app.use(

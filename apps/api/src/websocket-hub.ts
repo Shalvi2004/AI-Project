@@ -296,6 +296,19 @@ export class WebSocketHub {
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
 
+  getClientMetrics(): {
+    connectedClients: number;
+    clientsPerMatch: Record<string, number>;
+  } {
+    const clientsPerMatch: Record<string, number> = {};
+    let connectedClients = 0;
+    for (const [matchId, clients] of this.clients) {
+      clientsPerMatch[matchId] = clients.size;
+      connectedClients += clients.size;
+    }
+    return { connectedClients, clientsPerMatch };
+  }
+
   private async replay(matchId: string, client: LocalClient): Promise<void> {
     try {
       const match = await this.repository.getMatchById(matchId);

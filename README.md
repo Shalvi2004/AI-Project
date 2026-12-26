@@ -15,7 +15,9 @@ Copy-Item .env.example .env
 docker compose -f infra/docker-compose.yml up --build
 ```
 
-The API is available at `http://localhost:3000`; the web app is not part of this Compose stack.
+The API is available through nginx at `http://localhost:8080`; the web app is
+not part of this Compose stack. The stack runs two API instances behind the
+proxy.
 
 ## Run the full development setup
 
@@ -58,7 +60,10 @@ return `{ "token", "user" }`; send the token as `Authorization: Bearer <token>`.
 
 The `demo` T20 match is seeded by the API migration. Its ball simulator starts
 automatically, persists its running state and speed in PostgreSQL, and resumes
-from stored deliveries after an API restart. Set `SIMULATION_INTERVAL_MS`
+from stored deliveries after an API restart. A renewable Redis lease ensures
+only one API instance runs the simulator at a time. `GET /api/metrics` reports
+the instance ID, connected WebSocket clients, simulator leadership, and uptime.
+Set `SIMULATION_INTERVAL_MS`
 (250–60000, default `3000`) to configure the initial tick speed. An admin can
 control the demo with `POST /api/matches/demo/simulate` and a bearer token:
 

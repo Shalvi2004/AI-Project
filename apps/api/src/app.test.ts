@@ -48,6 +48,14 @@ class MemoryAuthRepository implements AuthRepository {
 const createTestApp = (
   repository = new MemoryAuthRepository(),
   allowedOrigins: ReadonlySet<string> = new Set(),
+  metrics?: {
+    instanceId: string;
+    getClientMetrics: () => {
+      connectedClients: number;
+      clientsPerMatch: Record<string, number>;
+    };
+    isSimulatorLeader: () => boolean;
+  },
 ) =>
   createApp({
     authRepository: repository,
@@ -70,6 +78,7 @@ const createTestApp = (
     },
     jwtSecret,
     allowedOrigins,
+    metrics,
     chat: {
       repository: {
         createMessage: async () => {
@@ -89,6 +98,30 @@ describe("GET /api/health", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: "ok" });
+  });
+});
+
+describe("GET /api/metrics", () => {
+  it("returns per-instance runtime and WebSocket metrics", async () => {
+    const response = await request(
+      createTestApp(undefined, undefined, {
+        instanceId: "api-test",
+        getClientMetrics: () => ({
+          connectedClients: 2,
+          clientsPerMatch: { demo: 2 },
+        }),
+        isSimulatorLeader: () => true,
+      }),
+    ).get("/api/metrics");
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      instanceId: "api-test",
+      connectedClients: 2,
+      clientsPerMatch: { demo: 2 },
+      isSimulatorLeader: true,
+      uptime: expect.any(Number),
+    });
   });
 });
 

@@ -2,11 +2,14 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { BallSimulator } from "./ball-simulator.js";
 import { WebSocketHub } from "./websocket-hub.js";
 import type {
   MatchRecord,
   MatchRepository,
   NewBall,
+  SimulationState,
+  SimulationStateRepository,
 } from "./match-repository.js";
 import type { ScorecardBall } from "./scorecard-service.js";
 
@@ -49,10 +52,18 @@ const makeNewBall = (): NewBall => ({
   commentary: null,
 });
 
-class MemoryMatchRepository implements MatchRepository {
+class MemoryMatchRepository
+  implements MatchRepository, SimulationStateRepository
+{
   readonly balls: ScorecardBall[] = [];
   beforeRead: (() => Promise<void>) | undefined;
   readStarted: (() => void) | undefined;
+  state: SimulationState = {
+    match_id: "demo",
+    is_running: true,
+    interval_ms: 3000,
+    cycle_start_seq: 1,
+  };
 
   async listMatches() {
     return [match];
@@ -84,11 +95,43 @@ class MemoryMatchRepository implements MatchRepository {
     this.balls.push(stored);
     return stored;
   }
+
+  async ensureSimulationState(_matchId: string, intervalMs: number) {
+    this.state.interval_ms ||= intervalMs;
+    return this.state;
+  }
+
+  async getSimulationState() {
+    return this.state;
+  }
+
+  async updateSimulationState(state: SimulationState) {
+    this.state = state;
+  }
+
+  async tryAcquireSimulationLock() {
+    return async () => undefined;
+  }
+}
+
+class SharedRedisBus {
+  readonly subscribers = new Set<MemoryRedisSubscriber>();
+
+  async publish(channel: string, message: string) {
+    for (const subscriber of this.subscribers) {
+      subscriber.receive(channel, message);
+    }
+    return this.subscribers.size;
+  }
 }
 
 class MemoryRedisSubscriber {
   private listener:
     ((pattern: string, channel: string, message: string) => void) | undefined;
+
+  constructor(private readonly bus?: SharedRedisBus) {
+    bus?.subscribers.add(this);
+  }
 
   async psubscribe() {}
   async punsubscribe() {}
@@ -133,6 +176,10 @@ class MemoryRedisSubscriber {
 
   publishMatchUpdate(message: object) {
     this.listener?.("match:*", "match:demo", JSON.stringify(message));
+  }
+
+  receive(channel: string, message: string) {
+    this.listener?.("match:*", channel, message);
   }
 }
 
@@ -227,6 +274,10 @@ describe("WebSocketHub integration", () => {
     const clients = await Promise.all(
       Array.from({ length: 50 }, () => connect(fixture.url)),
     );
+    expect(fixture.hub.getClientMetrics()).toEqual({
+      connectedClients: 50,
+      clientsPerMatch: { demo: 50 },
+    });
 
     for (let seq = 1; seq <= 4; seq += 1) {
       await repository.appendBall("demo", makeNewBall());
@@ -247,6 +298,41 @@ describe("WebSocketHub integration", () => {
       fixture.server,
       clients.map((client) => client.socket),
     );
+  });
+
+  it("delivers a simulator ball once to clients on two API instances", async () => {
+    const repository = new MemoryMatchRepository();
+    const bus = new SharedRedisBus();
+    const first = await startHub(repository, new MemoryRedisSubscriber(bus));
+    const second = await startHub(repository, new MemoryRedisSubscriber(bus));
+    const firstClient = await connect(first.url);
+    const secondClient = await connect(second.url);
+    const simulator = new BallSimulator(
+      repository,
+      bus,
+      "demo",
+      3000,
+      () => 0.4,
+    );
+
+    try {
+      await simulator.initialize();
+      await simulator.tickNow();
+      await Promise.all([
+        waitFor(() => firstClient.messages.length === 1),
+        waitFor(() => secondClient.messages.length === 1),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(firstClient.messages).toHaveLength(1);
+      expect(secondClient.messages).toHaveLength(1);
+      expect(firstClient.messages[0]).toEqual(secondClient.messages[0]);
+      expect(firstClient.messages[0]).toMatchObject({ type: "ball", seq: 1 });
+    } finally {
+      await simulator.close();
+      await closeFixture(first.hub, first.server, [firstClient.socket]);
+      await closeFixture(second.hub, second.server, [secondClient.socket]);
+    }
   });
 
   it("reconnects from since and replays exactly the missed balls", async () => {
