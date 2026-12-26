@@ -53,11 +53,17 @@ const respond = async (route: Route, data: unknown, status = 200) =>
     body: JSON.stringify(data),
   });
 
-const mockMatchApi = async (page: Page, scorecardRuns: () => number) => {
+const mockMatchApi = async (
+  page: Page,
+  scorecardRuns: () => number,
+  balls: ReturnType<typeof ball>[] = [],
+) => {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/matches") {
       await respond(route, { matches: [match] });
+    } else if (url.pathname === "/api/matches/demo/balls") {
+      await respond(route, { balls });
     } else if (url.pathname === "/api/matches/demo/scorecard") {
       await respond(route, {
         match_id: "demo",
@@ -338,6 +344,23 @@ test("the live feed can be manually retried after going offline", async ({
     { timeout: 10_000 },
   );
   expect(socketConnections).toBeGreaterThanOrEqual(2);
+});
+
+test("cached ball history stays readable and shows the offline update time", async ({
+  page,
+}) => {
+  await mockMatchApi(page, () => 100, [ball(1, 4)]);
+  await page.routeWebSocket("**/ws?*", () => {});
+
+  await page.goto("/match/demo");
+  await expect(page.locator(".feed-item")).toContainText("Aarav Patel");
+  await page.context().setOffline(true);
+
+  await expect(page.locator(".offline-banner")).toContainText(
+    "Offline: showing the last known score",
+  );
+  await expect(page.locator(".offline-banner")).toContainText("Last updated");
+  await expect(page.locator(".feed-item")).toContainText("Aarav Patel");
 });
 
 test("keyboard navigation exposes a visible focus indicator", async ({

@@ -27,7 +27,48 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
-        registerType: "autoUpdate",
+        registerType: "prompt",
+        workbox: {
+          globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
+          runtimeCaching: [
+            {
+              urlPattern: ({ request, url }) =>
+                request.method === "GET" &&
+                url.pathname !== "/ws" &&
+                !url.pathname.startsWith("/api/auth/") &&
+                (url.pathname === "/api/matches" ||
+                  /^\/api\/matches\/[^/]+\/(?:scorecard|balls)$/.test(
+                    url.pathname,
+                  )),
+              handler: "NetworkFirst",
+              options: {
+                cacheName: "krikbuzz-match-data",
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 100,
+                  maxAgeSeconds: 30 * 24 * 60 * 60,
+                },
+                plugins: [
+                  {
+                    cacheWillUpdate: async ({ response }) => {
+                      if (!response || response.status !== 200) return null;
+                      const headers = new Headers(response.headers);
+                      headers.set(
+                        "X-Krikbuzz-Cached-At",
+                        new Date().toISOString(),
+                      );
+                      return new Response(response.clone().body, {
+                        status: response.status,
+                        statusText: response.statusText,
+                        headers,
+                      });
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
         manifest: {
           name: "Krikbuzz Live",
           short_name: "Krikbuzz",
@@ -38,10 +79,22 @@ export default defineConfig(({ mode }) => {
           start_url: "/",
           icons: [
             {
-              src: "/pwa-icon.svg",
-              sizes: "any",
-              type: "image/svg+xml",
+              src: "/icons/pwa-192.png",
+              sizes: "192x192",
+              type: "image/png",
               purpose: "any",
+            },
+            {
+              src: "/icons/pwa-512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "any",
+            },
+            {
+              src: "/icons/pwa-maskable-512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "maskable",
             },
           ],
         },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
+import { useRegisterSW } from "virtual:pwa-register/react";
 import {
   apiRequest,
   type Ball,
@@ -117,6 +118,14 @@ function LoadError({
 
 function App() {
   const [screen, setScreen] = useState<Screen>(routeFromLocation);
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [lastDataUpdate, setLastDataUpdate] = useState<string | null>(() =>
+    window.localStorage.getItem("krikbuzz.match-data-updated-at"),
+  );
+  const {
+    needRefresh: [needRefresh, setNeedRefresh],
+    updateServiceWorker,
+  } = useRegisterSW();
   const [user, setUser] = useState<User | null>(() => {
     try {
       const stored = window.localStorage.getItem("krikbuzz.user");
@@ -158,6 +167,37 @@ function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
+  useEffect(() => {
+    const updateOnlineStatus = () => setIsOffline(!navigator.onLine);
+    const updateDataTimestamp = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail) setLastDataUpdate(detail);
+    };
+    const showCachedDataBanner = () => setIsOffline(true);
+    const showFreshData = () => setIsOffline(!navigator.onLine);
+    window.addEventListener("online", updateOnlineStatus);
+    window.addEventListener("offline", updateOnlineStatus);
+    window.addEventListener(
+      "krikbuzz:offline-cache-response",
+      showCachedDataBanner,
+    );
+    window.addEventListener("krikbuzz:network-match-data", showFreshData);
+    window.addEventListener("krikbuzz:match-data-updated", updateDataTimestamp);
+    return () => {
+      window.removeEventListener("online", updateOnlineStatus);
+      window.removeEventListener("offline", updateOnlineStatus);
+      window.removeEventListener(
+        "krikbuzz:offline-cache-response",
+        showCachedDataBanner,
+      );
+      window.removeEventListener("krikbuzz:network-match-data", showFreshData);
+      window.removeEventListener(
+        "krikbuzz:match-data-updated",
+        updateDataTimestamp,
+      );
+    };
+  }, []);
+
   const navigate = useCallback((next: Screen) => {
     navigateTo(next, setScreen);
   }, []);
@@ -185,6 +225,36 @@ function App() {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
+      {isOffline && (
+        <div className="offline-banner" role="status">
+          <span>Offline: showing the last known score</span>
+          <span>
+            {lastDataUpdate
+              ? `Last updated ${new Date(lastDataUpdate).toLocaleString()}`
+              : "No cached score available yet"}
+          </span>
+        </div>
+      )}
+      {needRefresh && (
+        <div className="update-banner" role="status">
+          <span>A new version of Krikbuzz is available.</span>
+          <button
+            className="update-button"
+            onClick={() => void updateServiceWorker(true)}
+            type="button"
+          >
+            Update
+          </button>
+          <button
+            className="update-dismiss"
+            onClick={() => setNeedRefresh(false)}
+            type="button"
+            aria-label="Dismiss update prompt"
+          >
+            Later
+          </button>
+        </div>
+      )}
       <header className="topbar">
         <button
           className="brand-button"
@@ -690,6 +760,10 @@ function MatchCentre({
   const [scoreError, setScoreError] = useState<string | null>(null);
   const [scoreLoading, setScoreLoading] = useState(true);
   const [scoreAttempt, setScoreAttempt] = useState(0);
+  const [cachedBalls, setCachedBalls] = useState<Ball[]>([]);
+  const [ballsError, setBallsError] = useState<string | null>(null);
+  const [ballsLoading, setBallsLoading] = useState(true);
+  const [ballsAttempt, setBallsAttempt] = useState(0);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(true);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
@@ -741,6 +815,35 @@ function MatchCentre({
       active = false;
     };
   }, [match.id, lastSeq, scoreAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    setBallsLoading(true);
+    setBallsError(null);
+    apiRequest<{ balls: Omit<Ball, "type">[] }>(
+      `/api/matches/${match.id}/balls?since=0`,
+    )
+      .then((result) => {
+        if (active) {
+          setCachedBalls(
+            result.balls.map((ball) => ({ ...ball, type: "ball" })),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setBallsError(
+            error instanceof Error ? error.message : "Ball feed unavailable.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setBallsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [match.id, ballsAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -876,8 +979,21 @@ function MatchCentre({
     setSelectedBucket(null);
   }, [predictionInnings, predictionOver]);
 
-  const recentBalls = events
-    .filter((event): event is Ball => event.type === "ball")
+  const ballsBySequence = new Map(
+    cachedBalls.map((ball) => [ball.seq, ball] as const),
+  );
+  for (const event of events) {
+    if (event.type === "ball") {
+      const cached = ballsBySequence.get(event.seq);
+      ballsBySequence.set(event.seq, {
+        ...cached,
+        ...event,
+        commentary: event.commentary ?? cached?.commentary,
+      });
+    }
+  }
+  const recentBalls = [...ballsBySequence.values()]
+    .sort((left, right) => right.seq - left.seq)
     .slice(0, 12);
   const feedBalls = [...recentBalls].reverse();
   const displayBatter = useMemo(() => {
@@ -1190,12 +1306,15 @@ function MatchCentre({
                     />
                   )}
                 </>
-              ) : status === "reconnecting" ? (
+              ) : ballsLoading || status === "reconnecting" ? (
                 <Skeleton rows={3} />
-              ) : status === "offline" ? (
+              ) : ballsError || status === "offline" ? (
                 <LoadError
-                  message="The live feed is unavailable."
-                  onRetry={retrySocket}
+                  message={ballsError ?? "The live feed is unavailable."}
+                  onRetry={() => {
+                    setBallsAttempt((attempt) => attempt + 1);
+                    retrySocket();
+                  }}
                 />
               ) : (
                 <div className="feed-empty">

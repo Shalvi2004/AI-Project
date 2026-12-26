@@ -148,6 +148,45 @@ empty, and retryable error states are shown in the interface.
 score update, reconnect catch-up, and 360px viewport layout scenarios using
 isolated API and socket fixtures.
 
+### Installable PWA and offline checks
+
+Production builds include the install manifest, app-shell precache, and a
+network-first cache for the match list, scorecards, and ball history. Open the
+app online once to cache the matches you need; offline, the scorecard and ball
+feed use the latest cached responses. Sign-in, other API requests, POST
+requests, and the `/ws` live socket are not cached. A banner shows the time of
+the last cached match-data response, and an update prompt appears when a new
+service worker is ready.
+
+Build and serve the production app before testing PWA installation and offline
+behavior (service workers are not enabled by the Vite development server):
+
+```powershell
+npm run build --workspace @krikbuzz/web
+npm run preview --workspace @krikbuzz/web
+```
+
+With the preview open in Chrome:
+
+1. Lighthouse 12 and newer no longer include the PWA audit category. To run
+   Lighthouse's legacy PWA checks, use Lighthouse 11:
+
+   ```powershell
+   npx --yes --package=lighthouse@11.7.1 lighthouse http://localhost:4173 --only-categories=pwa
+   ```
+
+   Confirm the manifest, installability, and service-worker audits pass.
+
+2. In DevTools → **Application** → **Manifest**, confirm the app identity,
+   standalone display mode, and all three icons. Under **Service Workers**,
+   confirm the worker is activated.
+3. Visit a match while online and wait for its scorecard and ball feed to load.
+   In DevTools → **Network**, select **Offline**, then reload the match. The
+   offline banner should show the last update time, and the cached scorecard
+   and ball feed should remain readable. Restore **Online** when finished.
+4. To verify the update prompt, deploy a newer production build while the old
+   page is still open; accept the prompt to activate and reload the new worker.
+
 ## Project layout
 
 - `apps/api` — Express API and API tests

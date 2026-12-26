@@ -71,6 +71,49 @@ button:disabled {
   min-height: 100vh;
 }
 
+.offline-banner,
+.update-banner {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 8px 16px;
+  font-size: 13px;
+  text-align: center;
+}
+
+.offline-banner {
+  flex-wrap: wrap;
+  color: #fff;
+  background: #8a3a20;
+}
+
+.offline-banner span + span {
+  color: #ffe1d6;
+  font-size: 12px;
+}
+
+.update-banner {
+  color: #17231f;
+  background: #e8f4e9;
+}
+
+.update-button,
+.update-dismiss {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid #205a3c;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.update-button {
+  color: #fff;
+  background: #205a3c;
+}
+
 .skip-link,
 .sr-only {
   position: absolute;

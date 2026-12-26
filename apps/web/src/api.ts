@@ -115,6 +115,36 @@ const requestUrl = (path: string) =>
     import.meta.env.DEV ? window.location.origin : apiBaseUrl,
   ).toString();
 
+const cacheUpdateKey = "krikbuzz.match-data-updated-at";
+const matchDataPath = /^\/api\/matches(?:\/[^/]+\/(?:scorecard|balls))?$/;
+
+const recordMatchDataUpdate = (path: string, response: Response) => {
+  if (!matchDataPath.test(new URL(path, window.location.origin).pathname)) {
+    return;
+  }
+
+  const cachedAt = response.headers.get("X-Krikbuzz-Cached-At");
+  const updatedAt =
+    cachedAt ??
+    (navigator.onLine
+      ? new Date().toISOString()
+      : window.localStorage.getItem(cacheUpdateKey));
+  if (!updatedAt) return;
+  window.localStorage.setItem(cacheUpdateKey, updatedAt);
+  window.dispatchEvent(
+    new Event(
+      cachedAt
+        ? "krikbuzz:offline-cache-response"
+        : "krikbuzz:network-match-data",
+    ),
+  );
+  window.dispatchEvent(
+    new CustomEvent("krikbuzz:match-data-updated", {
+      detail: updatedAt,
+    }),
+  );
+};
+
 export const matchSocketUrl = (matchId: string, lastSeq: number) => {
   const configuredWsUrl = import.meta.env.VITE_WS_URL?.trim();
   const defaultWsUrl = import.meta.env.DEV
@@ -152,6 +182,9 @@ export const apiRequest = async <T>(
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const response = await fetch(requestUrl(path), { ...options, headers });
+  if (response.ok && (options.method ?? "GET").toUpperCase() === "GET") {
+    recordMatchDataUpdate(path, response);
+  }
   const responseText = await response.text();
   let payload: unknown;
   if (responseText) {
