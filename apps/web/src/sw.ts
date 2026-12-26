@@ -3,8 +3,10 @@ import { createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
 import { NetworkFirst } from "workbox-strategies";
 import {
+  handleWicketPushTestMessage,
   handleWicketPush,
   type WicketPushEvent,
+  type WicketPushTestMessageEvent,
 } from "./push-notification-handler.js";
 
 interface NotificationClickEventLike {
@@ -42,6 +44,10 @@ interface ServiceWorkerRuntime {
   addEventListener(
     type: "notificationclick",
     listener: (event: NotificationClickEventLike) => void,
+  ): void;
+  addEventListener(
+    type: "message",
+    listener: (event: WicketPushTestMessageEvent) => void,
   ): void;
 }
 
@@ -93,6 +99,10 @@ registerRoute(
 
 worker.addEventListener("push", (event) => {
   handleWicketPush(event, worker.registration);
+});
+
+worker.addEventListener("message", (event) => {
+  handleWicketPushTestMessage(event, worker.registration);
 });
 
 worker.addEventListener("notificationclick", (event) => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import webPush from "web-push";
+import * as webPush from "web-push";
 import { buildWicketNotification, WebPushService } from "./push-service.js";
 import type {
   PushSubscriptionRecord,
@@ -7,10 +7,8 @@ import type {
 } from "./push-repository.js";
 
 vi.mock("web-push", () => ({
-  default: {
-    setVapidDetails: vi.fn(),
-    sendNotification: vi.fn(),
-  },
+  setVapidDetails: vi.fn(),
+  sendNotification: vi.fn(),
 }));
 
 const config = {

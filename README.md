@@ -169,6 +169,23 @@ toggle. The API exposes rate-limited `GET /api/push/public-key`,
 user's association is cleared if their account is deleted; anonymous
 subscriptions are supported as well.
 
+The worker accepts JSON with string `title` and `body` fields, plus optional
+`data` (`matchId`, `seq`, and `url`). For a DevTools smoke test, open the
+production preview, reload after the service worker activates, then run this in
+the page's Console (notification permission must be granted):
+
+```js
+const registration = await navigator.serviceWorker.ready;
+registration.active.postMessage({
+  type: "krikbuzz:test-wicket-push",
+  payload: {
+    title: "WICKET!",
+    body: "Ravi Patel out, Samir Khan strikes. Score 54/3 (6.2 ov)",
+    data: { matchId: "demo", seq: 42, url: "/match/demo" },
+  },
+});
+```
+
 `npm run test:e2e` launches the web app and runs the Playwright signup, live
 score update, reconnect catch-up, and 360px viewport layout scenarios using
 isolated API and socket fixtures.

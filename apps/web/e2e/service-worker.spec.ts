@@ -7,7 +7,7 @@ test("invalid push payloads are logged and show the default notification", async
   const result = await page.evaluate(async () => {
     const { handleWicketPush } =
       await import("/src/push-notification-handler.ts");
-    const loggedErrors: string[] = [];
+    const warnings: string[] = [];
     const shown: Array<{ title: string; body: string }> = [];
     let waited: Promise<unknown> | undefined;
     handleWicketPush(
@@ -27,19 +27,19 @@ test("invalid push payloads are logged and show the default notification", async
         },
       },
       {
-        error(message) {
-          loggedErrors.push(message);
+        error() {},
+        warn(message) {
+          warnings.push(message);
         },
-        warn() {},
       },
     );
     await waited;
-    return { loggedErrors, shown };
+    return { warnings, shown };
   });
 
   expect(result).toEqual({
-    loggedErrors: ["Invalid wicket push payload"],
-    shown: [{ title: "WICKET!", body: "A wicket has fallen." }],
+    warnings: ["Invalid wicket push payload; showing a generic notice"],
+    shown: [{ title: "Wicket!", body: "A wicket has fallen." }],
   });
 });
 
@@ -54,7 +54,9 @@ test("notification display failures are warned and handled by waitUntil", async 
     let waited: Promise<unknown> | undefined;
     handleWicketPush(
       {
-        data: { json: () => ({ title: "WICKET!" }) },
+        data: {
+          json: () => ({ title: "WICKET!", body: "A wicket has fallen." }),
+        },
         waitUntil(promise) {
           waited = promise;
         },

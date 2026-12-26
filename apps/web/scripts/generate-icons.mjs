@@ -13,6 +13,7 @@ const sourceSvg = await readFile(path.join(webRoot, "public", "pwa-icon.svg"));
 await mkdir(iconDirectory, { recursive: true });
 
 const standardIcons = [
+  { filename: "icon-192.png", size: 192 },
   { filename: "pwa-192.png", size: 192 },
   { filename: "pwa-512.png", size: 512 },
   { filename: "apple-touch-icon.png", size: 180 },
