@@ -16,6 +16,9 @@ interface RedisSubscriber {
 
 interface BallMessage extends ScorecardBall {
   type: "ball";
+  createdAt: number;
+  sentAt?: number;
+  replay?: true;
 }
 
 interface LeaderboardMessage {
@@ -123,7 +126,10 @@ const parseMatchMessage = (message: string): MatchMessage | undefined => {
       "seq" in parsed &&
       typeof parsed.seq === "number" &&
       Number.isSafeInteger(parsed.seq) &&
-      parsed.seq > 0
+      parsed.seq > 0 &&
+      "createdAt" in parsed &&
+      typeof parsed.createdAt === "number" &&
+      Number.isFinite(parsed.createdAt)
     ) {
       return parsed as BallMessage;
     }
@@ -322,7 +328,22 @@ export class WebSocketHub {
         true,
       );
       for (const ball of balls.sort((left, right) => left.seq - right.seq)) {
-        this.sendBall(client, { type: "ball", ...ball });
+        if (
+          typeof ball.createdAt !== "number" ||
+          !Number.isFinite(ball.createdAt)
+        ) {
+          console.error("Cannot replay ball without a valid createdAt", {
+            matchId,
+            seq: ball.seq,
+          });
+          client.socket.close(1011, "Replay data invalid");
+          return;
+        }
+        this.sendBall(
+          client,
+          { type: "ball", ...ball, createdAt: ball.createdAt },
+          true,
+        );
       }
 
       const buffered = [...client.buffered.values()].sort(
@@ -418,14 +439,21 @@ export class WebSocketHub {
     }
   }
 
-  private sendBall(client: LocalClient, ball: BallMessage): void {
+  private sendBall(
+    client: LocalClient,
+    ball: BallMessage,
+    replay = false,
+  ): void {
     if (
       ball.seq <= client.lastSeq ||
       client.socket.readyState !== WebSocket.OPEN
     ) {
       return;
     }
-    client.socket.send(JSON.stringify(ball), (error?: Error) => {
+    const message = replay
+      ? { ...ball, replay: true as const }
+      : { ...ball, sentAt: Date.now() };
+    client.socket.send(JSON.stringify(message), (error?: Error) => {
       if (error) {
         console.error("Failed to send ball to WebSocket client", error);
         client.socket.terminate();

@@ -118,7 +118,9 @@ export class PostgresMatchRepository
   ): Promise<ScorecardBall[]> {
     const commentaryColumn = includeCommentary ? ", commentary" : "";
     const result = await this.pool.query<BallRow>(
-      `SELECT seq, innings, over, ball_in_over, batter, bowler, runs_bat,
+      `SELECT seq,
+              floor(extract(epoch FROM created_at) * 1000)::double precision AS "createdAt",
+              innings, over, ball_in_over, batter, bowler, runs_bat,
               extra_type, extra_runs, is_legal, wicket_type, player_out${commentaryColumn}
        FROM balls
        WHERE match_id = $1 AND seq > $2
@@ -232,13 +234,16 @@ export class PostgresMatchRepository
       );
       const extraType = ball.extra_type?.toLowerCase().replace(/[-\s]/g, "_");
       const isLegal = extraType !== "wide" && extraType !== "no_ball";
+      const createdAt = Date.now();
       const inserted = await client.query<ScorecardBall>(
         `INSERT INTO balls
            (match_id, seq, innings, over, ball_in_over, batter, bowler,
             runs_bat, extra_type, extra_runs, is_legal, wicket_type,
-            player_out, commentary)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         RETURNING seq, innings, over, ball_in_over, batter, bowler, runs_bat,
+            player_out, commentary, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         RETURNING seq,
+                   floor(extract(epoch FROM created_at) * 1000)::double precision AS "createdAt",
+                   innings, over, ball_in_over, batter, bowler, runs_bat,
                    extra_type, extra_runs, is_legal, wicket_type, player_out`,
         [
           matchId,
@@ -255,6 +260,7 @@ export class PostgresMatchRepository
           ball.wicket_type,
           ball.player_out,
           ball.commentary,
+          new Date(createdAt),
         ],
       );
       await client.query("COMMIT");

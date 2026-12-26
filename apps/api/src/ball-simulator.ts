@@ -306,7 +306,11 @@ export class BallSimulator {
       const storedBall = await this.repository.appendBall(this.matchId, ball);
       await this.publisher.publish(
         `match:${this.matchId}`,
-        JSON.stringify({ type: "ball", ...storedBall, commentary: null }),
+        JSON.stringify({
+          type: "ball",
+          ...storedBall,
+          commentary: null,
+        }),
       );
       const storedCycleBalls = [...currentBalls, storedBall];
       const updatedCard = scorecards.build(

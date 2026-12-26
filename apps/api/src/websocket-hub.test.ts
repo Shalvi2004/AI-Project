@@ -91,7 +91,11 @@ class MemoryMatchRepository
   }
 
   async appendBall(_matchId: string, ball: NewBall) {
-    const stored = { ...makeBall(this.balls.length + 1), ...ball };
+    const stored = {
+      ...makeBall(this.balls.length + 1),
+      ...ball,
+      createdAt: Date.now(),
+    };
     this.balls.push(stored);
     return stored;
   }
@@ -147,7 +151,11 @@ class MemoryRedisSubscriber {
     this.listener?.(
       "match:*",
       "match:demo",
-      JSON.stringify({ type: "ball", ...makeBall(seq) }),
+      JSON.stringify({
+        type: "ball",
+        ...makeBall(seq),
+        createdAt: Date.now(),
+      }),
     );
   }
 
@@ -203,7 +211,14 @@ const startHub = async (
 
 const connect = async (url: string, headers?: Record<string, string>) => {
   const socket = headers ? new WebSocket(url, { headers }) : new WebSocket(url);
-  const messages: Array<{ type: string; seq?: number; text?: string }> = [];
+  const messages: Array<{
+    type: string;
+    seq?: number;
+    text?: string;
+    createdAt?: number;
+    sentAt?: number;
+    replay?: boolean;
+  }> = [];
   socket.on("message", (data) => {
     messages.push(JSON.parse(data.toString()));
   });
@@ -326,8 +341,16 @@ describe("WebSocketHub integration", () => {
 
       expect(firstClient.messages).toHaveLength(1);
       expect(secondClient.messages).toHaveLength(1);
-      expect(firstClient.messages[0]).toEqual(secondClient.messages[0]);
       expect(firstClient.messages[0]).toMatchObject({ type: "ball", seq: 1 });
+      expect(firstClient.messages[0]?.createdAt).toEqual(expect.any(Number));
+      expect(firstClient.messages[0]?.sentAt).toEqual(expect.any(Number));
+      expect(firstClient.messages[0]?.createdAt).toBe(
+        secondClient.messages[0]?.createdAt,
+      );
+      expect(secondClient.messages[0]?.sentAt).toEqual(expect.any(Number));
+      expect(firstClient.messages[0]?.createdAt).toBe(
+        repository.balls[0]?.createdAt,
+      );
     } finally {
       await simulator.close();
       await closeFixture(first.hub, first.server, [firstClient.socket]);
@@ -344,6 +367,9 @@ describe("WebSocketHub integration", () => {
     const first = await connect(fixture.url.replace("since=0", "since=1"));
     await waitFor(() => first.messages.length === 2);
     expect(first.messages.map((message) => message.seq)).toEqual([2, 3]);
+    expect(first.messages.every((message) => message.replay === true)).toBe(
+      true,
+    );
     const firstClosed = once(first.socket, "close");
     first.socket.close();
     await firstClosed;
@@ -359,8 +385,10 @@ describe("WebSocketHub integration", () => {
 
   it("includes saved commentary in replayed balls", async () => {
     const repository = new MemoryMatchRepository();
+    const createdAt = Date.now();
     repository.balls.push({
       ...makeBall(1),
+      createdAt,
       commentary: "A crisp boundary!",
     });
     const fixture = await startHub(repository);
@@ -371,7 +399,10 @@ describe("WebSocketHub integration", () => {
       type: "ball",
       seq: 1,
       commentary: "A crisp boundary!",
+      replay: true,
     });
+    expect(client.messages[0]?.createdAt).toBe(createdAt);
+    expect(client.messages[0]?.sentAt).toBeUndefined();
 
     await closeFixture(fixture.hub, fixture.server, [client.socket]);
   });

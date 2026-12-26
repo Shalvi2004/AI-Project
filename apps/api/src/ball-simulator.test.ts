@@ -61,6 +61,7 @@ class MemoryMatchRepository
     const stored: ScorecardBall = {
       ...ball,
       seq: this.balls.length + 1,
+      createdAt: Date.now(),
       is_legal: extraType !== "wide" && extraType !== "no_ball",
     };
     this.balls.push(stored);
@@ -234,6 +235,7 @@ describe("BallSimulator", () => {
         type: "ball",
         seq: 1,
         commentary: null,
+        createdAt: expect.any(Number),
       });
     } finally {
       await simulator.close();

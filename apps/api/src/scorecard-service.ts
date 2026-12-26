@@ -1,5 +1,6 @@
 export interface ScorecardBall {
   seq: number;
+  createdAt?: number;
   innings: number;
   over: number;
   ball_in_over: number;

@@ -27,6 +27,7 @@ const match: MatchRecord = {
 const balls: ScorecardBall[] = [
   {
     seq: 1,
+    createdAt: 1767225600000,
     innings: 1,
     over: 0,
     ball_in_over: 1,
@@ -41,6 +42,7 @@ const balls: ScorecardBall[] = [
   },
   {
     seq: 2,
+    createdAt: 1767225603000,
     innings: 1,
     over: 0,
     ball_in_over: 2,
@@ -353,6 +355,7 @@ describe("match read routes", () => {
     expect(response.body.balls.map((ball: ScorecardBall) => ball.seq)).toEqual([
       2,
     ]);
+    expect(response.body.balls[0].createdAt).toBe(1767225603000);
   });
 
   it("rejects an invalid since value and reports unknown matches", async () => {

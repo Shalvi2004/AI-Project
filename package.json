@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev --workspace @krikbuzz/api\" \"npm:dev --workspace @krikbuzz/web\"",
     "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspace @krikbuzz/api",
+    "test": "npm run test --workspace @krikbuzz/api && node --test scripts/loadtest-logic.test.mjs",
     "test:e2e": "playwright test",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -21,15 +21,16 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
+    "@playwright/test": "^1.57.0",
     "@types/node": "^22.0.0",
     "concurrently": "^9.0.0",
     "eslint": "^9.0.0",
     "eslint-plugin-react-hooks": "^5.0.0",
     "eslint-plugin-react-refresh": "^0.4.0",
     "globals": "^15.0.0",
-    "@playwright/test": "^1.57.0",
     "prettier": "^3.0.0",
     "typescript": "^5.0.0",
-    "typescript-eslint": "^8.0.0"
+    "typescript-eslint": "^8.0.0",
+    "ws": "^8.23.4"
   }
 }

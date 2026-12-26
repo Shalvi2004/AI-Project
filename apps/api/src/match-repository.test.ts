@@ -56,6 +56,8 @@ describe("PostgresMatchRepository.appendBall", () => {
     ]);
     expect(statements[1].params).toEqual(["demo"]);
     expect(statements[3].params?.[1]).toBe(10);
+    expect(statements[3].sql).toContain("created_at");
+    expect(statements[3].params?.[14]).toBeInstanceOf(Date);
   });
 
   it("rolls back a failed insert and releases its transaction client", async () => {
@@ -103,6 +105,7 @@ describe("PostgresMatchRepository.getBalls", () => {
 
     expect(statements[0]).not.toContain("commentary");
     expect(statements[1]).toContain("player_out, commentary");
+    expect(statements[0]).toContain('"createdAt"');
   });
 });
 
